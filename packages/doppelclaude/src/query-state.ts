@@ -177,6 +177,22 @@ export class QueryContext {
   // holds that translation for the blocks still open, so nothing transient has to ride on
   // the pi content blocks themselves.
   openStreamBlocks = new Map<number, OpenStreamBlock>();
+  // SDK assistant envelopes complete individual blocks (normally before block_stop).
+  // Retain positions after close so a late envelope can repair the saved response.
+  streamMessageId: string | undefined;
+  streamBlockPositions = new Map<number, number>();
+  completedTextBlocks = new Set<number>();
+  assistantSnapshotIds = new Set<string>();
+  nextSnapshotIndex = 0;
+
+  resetStreamMessage(id?: string): void {
+    this.streamMessageId = id;
+    this.streamBlockPositions.clear();
+    this.openStreamBlocks.clear();
+    this.completedTextBlocks.clear();
+    this.assistantSnapshotIds.clear();
+    this.nextSnapshotIndex = 0;
+  }
 
   /** The handler waits here until pi answers the call, which is the backpressure that keeps
    *  Claude Code from running ahead of pi. */
@@ -273,7 +289,7 @@ export class QueryContext {
     this.turnSafeguardRefusal = false;
     this.turnSyntheticText = null;
     this.turnRetry = null;
-    this.openStreamBlocks.clear();
+    this.resetStreamMessage();
     this.readyForInput = false;
   }
 }

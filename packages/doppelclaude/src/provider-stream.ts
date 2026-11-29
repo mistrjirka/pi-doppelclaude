@@ -291,6 +291,7 @@ export function createProviderStreamRuntime(dependencies: ProviderStreamDependen
     if (!event) return;
     const output = c.turnOutput.message;
     if (event.type === "message_start") {
+      c.resetStreamMessage(event.message.id);
       noteServedModel(event.message.model, requestedModel, c);
       applySdkUsage(c.turnOutput, event.message.usage);
       c.currentResponse.pendingStart = {
@@ -300,39 +301,55 @@ export function createProviderStreamRuntime(dependencies: ProviderStreamDependen
       return;
     }
     if (event.type === "content_block_start") {
+      // A completed snapshot may already have supplied this missing text block.
+      // Do not swallow a distinct tool call if the SDK reuses a raw index.
       const block = structuredClone(event.content_block) as ContentBlock;
+      const previousIndex = c.streamBlockPositions.get(event.index);
+      const previous = previousIndex === undefined ? undefined : output.content[previousIndex];
+      if (
+        previous?.type === "text" &&
+        block.type === "text" &&
+        c.completedTextBlocks.has(event.index)
+      )
+        return;
+      c.completedTextBlocks.delete(event.index);
       if (block.type === "tool_use") {
         c.turnSawToolCall = true;
         c.shownToolCallIds.add(block.id);
         block.name = mapSdkToolNameToPi(block.name, customToolNameToPi);
       }
       output.content.push(block);
-      c.openStreamBlocks.set(event.index, {
-        contentIndex: output.content.length - 1,
-        partialJson: "",
-      });
-      pushNativeEvent({ ...event, content_block: block }, c);
+      const contentIndex = output.content.length - 1;
+      c.streamBlockPositions.set(event.index, contentIndex);
+      c.openStreamBlocks.set(event.index, { contentIndex, partialJson: "" });
+      pushNativeEvent({ ...event, index: contentIndex, content_block: block }, c);
       return;
     }
     if (event.type === "content_block_delta") {
       const open = c.openStreamBlocks.get(event.index);
       const block = open && output.content[open.contentIndex];
-      if (open && block) {
-        if (event.delta.type === "text_delta" && block.type === "text")
-          block.text += event.delta.text;
-        else if (event.delta.type === "thinking_delta" && block.type === "thinking")
-          block.thinking += event.delta.thinking;
-        else if (event.delta.type === "signature_delta" && block.type === "thinking")
-          block.signature += event.delta.signature;
-        else if (event.delta.type === "input_json_delta" && block.type === "tool_use") {
-          open.partialJson += event.delta.partial_json;
-          block.input = parsePartialJson(open.partialJson, block.input as Record<string, unknown>);
-        }
+      if (!open || !block) return;
+      if (event.delta.type === "text_delta" && c.completedTextBlocks.has(event.index)) return;
+      if (event.delta.type === "text_delta" && block.type === "text")
+        block.text += event.delta.text;
+      else if (event.delta.type === "thinking_delta" && block.type === "thinking")
+        block.thinking += event.delta.thinking;
+      else if (event.delta.type === "signature_delta" && block.type === "thinking")
+        block.signature += event.delta.signature;
+      else if (event.delta.type === "input_json_delta" && block.type === "tool_use") {
+        open.partialJson += event.delta.partial_json;
+        block.input = parsePartialJson(open.partialJson, block.input as Record<string, unknown>);
       }
-      pushNativeEvent(event, c);
+      pushNativeEvent({ ...event, index: open.contentIndex }, c);
       return;
     }
-    if (event.type === "content_block_stop") c.openStreamBlocks.delete(event.index);
+    if (event.type === "content_block_stop") {
+      const open = c.openStreamBlocks.get(event.index);
+      if (!open) return;
+      c.openStreamBlocks.delete(event.index);
+      pushNativeEvent({ ...event, index: open.contentIndex }, c);
+      return;
+    }
     if (event.type === "message_delta") {
       output.stop_reason = event.delta.stop_reason;
       output.stop_sequence = event.delta.stop_sequence;
@@ -392,6 +409,98 @@ export function createProviderStreamRuntime(dependencies: ProviderStreamDependen
     pushNativeEvent(event, c);
   }
 
+  /** Reconcile the SDK's completed text blocks with the partial stream. The SDK
+   * delivers an envelope per block, in order, usually before content_block_stop.
+   * Block position, not text equality, distinguishes repeated phrases. */
+  function reconcileStreamedText(message: SDKAssistantMessage, c: QueryContext): void {
+    if (message.parent_tool_use_id) return;
+    if (c.streamMessageId && message.message.id && message.message.id !== c.streamMessageId) return;
+    if (message.uuid && c.assistantSnapshotIds.has(message.uuid)) return;
+    if (message.uuid) c.assistantSnapshotIds.add(message.uuid);
+    const blocks = message.message.content;
+    // A multi-block envelope is a complete message snapshot. Single-block
+    // envelopes follow the SDK's normal per-block ordering.
+    let next = blocks.length > 1 ? 0 : c.nextSnapshotIndex;
+    for (const source of blocks) {
+      let rawIndex = next;
+      // If an earlier envelope was absent, the open block (or exact tool id)
+      // identifies which later block this envelope completes.
+      for (const [candidate, position] of c.streamBlockPositions) {
+        if (blocks.length > 1 || candidate < next) continue;
+        const target = c.turnBlocks[position];
+        if (source.type === "tool_use" && target?.type === "tool_use" && target.id === source.id) {
+          rawIndex = candidate;
+          break;
+        }
+        if (
+          source.type !== "tool_use" &&
+          source.type === target?.type &&
+          c.openStreamBlocks.has(candidate)
+        ) {
+          rawIndex = candidate;
+          break;
+        }
+      }
+      next = rawIndex + 1;
+      if (source.type !== "text") continue;
+      const position = c.streamBlockPositions.get(rawIndex);
+      const target = position === undefined ? undefined : c.turnBlocks[position];
+      if (target?.type === "text" && position !== undefined) {
+        const previous = target.text;
+        // The completed block is authoritative even when the stream diverged.
+        target.text = source.text;
+        c.completedTextBlocks.add(rawIndex);
+        if (source.text !== previous) {
+          if (c.openStreamBlocks.has(rawIndex) && source.text.startsWith(previous)) {
+            pushNativeEvent(
+              {
+                type: "content_block_delta",
+                index: position,
+                delta: { type: "text_delta", text: source.text.slice(previous.length) },
+              },
+              c,
+            );
+          } else {
+            // Append-only streams cannot retract or reopen an already closed
+            // block. The authoritative terminal record still repairs Pi's text.
+            debug(
+              `provider: reconciled text block ${rawIndex} in final response (non-prefix or closed)`,
+            );
+          }
+        }
+        continue;
+      }
+      if (target) {
+        // Never replace a thinking block or an executable tool call with text.
+        debug(
+          `provider: text snapshot has conflicting block index ${rawIndex}; preserving as separate text`,
+        );
+      }
+      const index = c.turnBlocks.length;
+      const block: ContentBlock = {
+        type: "text",
+        text: source.text,
+        citations: source.citations ?? null,
+      };
+      c.turnBlocks.push(block);
+      if (!target) {
+        c.streamBlockPositions.set(rawIndex, index);
+        c.completedTextBlocks.add(rawIndex);
+      }
+      pushNativeEvent(
+        { type: "content_block_start", index, content_block: { ...block, text: "" } },
+        c,
+      );
+      if (block.text)
+        pushNativeEvent(
+          { type: "content_block_delta", index, delta: { type: "text_delta", text: block.text } },
+          c,
+        );
+      pushNativeEvent({ type: "content_block_stop", index }, c);
+    }
+    c.nextSnapshotIndex = Math.max(c.nextSnapshotIndex, next);
+  }
+
   function processAssistantMessage(
     message: SDKAssistantMessage,
     requestedModel: string,
@@ -410,7 +519,11 @@ export function createProviderStreamRuntime(dependencies: ProviderStreamDependen
       return;
     }
     noteServedModel(message.message?.model, requestedModel, c);
-    if (c.turnSawStreamEvent || !message.message?.content || !c.currentResponse) return;
+    if (!message.message?.content || !c.currentResponse) return;
+    if (c.turnSawStreamEvent) {
+      reconcileStreamedText(message, c);
+      return;
+    }
     const blocks = structuredClone(message.message.content) as ContentBlock[];
     c.turnSawAssistantContent = blocks.length > 0;
     for (const block of blocks) {

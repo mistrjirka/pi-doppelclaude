@@ -14,6 +14,7 @@ import { createBridgeRuntime } from "doppelclaude/bridge-runtime";
 import { BridgeSessionStore } from "doppelclaude/session-store";
 
 const MODEL = "claude-sonnet-4-6";
+const INTERIM_TEXT = "STATUS BEFORE WAIT. ";
 type Payload = {
   max_tokens: number;
   model: string;
@@ -128,6 +129,20 @@ function sse(
     },
     { type: "message_stop" },
   ];
+  if (tool) {
+    for (const event of events) if (typeof event.index === "number") event.index += 1;
+    events.splice(
+      1,
+      0,
+      {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "text", text: "", citations: null },
+      },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: INTERIM_TEXT } },
+      { type: "content_block_stop", index: 0 },
+    );
+  }
   res.writeHead(200, { "content-type": "text/event-stream", "request-id": id });
   for (const event of events) res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
   res.end();
@@ -273,6 +288,23 @@ for (const cachedPrelude of [false, true])
       const firstEvents = [];
       for await (const event of runtime.turn(request)) firstEvents.push(event);
       const main = runtime.test.hostContext;
+      assert.equal(
+        firstEvents
+          .flatMap((event) =>
+            event.type === "content_block_delta" && event.delta.type === "text_delta"
+              ? [event.delta.text]
+              : [],
+          )
+          .join(""),
+        INTERIM_TEXT,
+        "interim text reaches the caller before the pending tool settles",
+      );
+      const closed = firstEvents.find((event) => event.type === "response");
+      assert.ok(closed);
+      assert.equal(
+        closed.response.message.content.find((b) => b.type === "text")?.text,
+        INTERIM_TEXT,
+      );
       await eventually(() => main.pendingToolCallCount === 1, "pending native MCP command");
       const session = runtime.test.getHostSession();
       assert.ok(session);
@@ -320,6 +352,7 @@ for (const cachedPrelude of [false, true])
         {
           role: "assistant",
           content: [
+            { type: "text", text: INTERIM_TEXT },
             {
               type: "tool_use",
               id: "offline-tool-1",
