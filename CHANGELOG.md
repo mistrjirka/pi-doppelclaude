@@ -2,6 +2,10 @@
 
 # Changelog
 
+## Unreleased
+
+- Recover once from Claude Code’s `ede_diagnostic` tool-continuation failure after user steering, preserving pending input and tool results without replaying visible output or aborted requests.
+
 ## 0.14.17 — 2026-11-25
 
 ### Fixed

@@ -175,6 +175,14 @@ const successResult = {
   is_error: false,
   modelUsage: {},
 } as unknown as SDKMessage;
+const EDE = "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use";
+const edeResult = {
+  type: "result",
+  subtype: "error_during_execution",
+  is_error: true,
+  errors: [EDE],
+  modelUsage: {},
+} as unknown as SDKMessage;
 const revokedResult = {
   type: "result",
   subtype: "error_during_execution",
@@ -591,6 +599,46 @@ describe("dead query retry", () => {
       "done",
       "the replay's answer did not complete the turn",
     );
+  });
+
+  it("recovers an in-band SDK EDE result after steering a tool wait", async () => {
+    const { runtime, spawned } = makeHarness([
+      { stayOpen: true, messages: toolCallEvents() },
+      { messages: [...textEvents("answered new input"), successResult] },
+    ]);
+    const continuation = await deliverToolResult(runtime, [
+      ...toolTurn,
+      { role: "user", content: STEERING },
+    ]);
+    await until(() => spawned[0]?.prompts.length === 2, "queued steering");
+    spawned[0].emit([edeResult]);
+    await until(() => spawned[1]?.prompts.length === 1, "fresh query receives steering");
+    assert.equal(spawned[1].prompts[0]?.message.content, STEERING);
+    await continuation.done;
+    assert.equal(spawned.length, 2);
+    assert.deepEqual(texts(continuation.events), ["answered new input"]);
+    assert.equal(terminalError(continuation.events), null);
+    assert.equal(continuation.events.filter((event) => event.type === "start").length, 1);
+  });
+
+  it("reports a repeated EDE diagnostic after one recovery attempt", async () => {
+    const { runtime, spawned } = makeHarness([
+      { messages: [edeResult] },
+      { messages: [edeResult] },
+    ]);
+    const turn = record(stream(runtime, prompt));
+    await turn.done;
+    assert.equal(spawned.length, 2);
+    assert.equal(terminalError(turn.events), EDE);
+  });
+
+  it("does not retry the EDE diagnostic after output is visible", async () => {
+    const { runtime, spawned } = makeHarness([{ messages: [...textEvents("partial"), edeResult] }]);
+    const turn = record(stream(runtime, prompt));
+    await turn.done;
+    assert.equal(spawned.length, 1);
+    assert.deepEqual(texts(turn.events), ["partial"]);
+    assert.equal(terminalError(turn.events), EDE);
   });
 
   it("does not import an in-flight task before a reentrant recall message", async () => {

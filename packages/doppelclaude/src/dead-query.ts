@@ -7,6 +7,13 @@
  *  control requests still pending and no more specific error to give them. */
 const QUERY_CLOSED = /Query closed before response received/i;
 
+/** Claude Code 0.3.310 can end a tool continuation with a user message instead
+ * of an assistant result when steering arrives while the tool is running.
+ * This is a query-state failure, not a model response. Match only the observed
+ * diagnostic; the runtime still forbids replay after output or cancellation. */
+const STEERED_TOOL_QUERY_ENDED =
+  /\[ede_diagnostic\] result_type=user last_content_type=n\/a stop_reason=tool_use(?:\s|$)/;
+
 /** Anthropic rotates OAuth refresh tokens, and a Claude Code process that loses the
  *  race presents a stale one; the server then revokes the family. A sibling process
  *  has usually already refreshed successfully, so a subprocess that re-reads the
@@ -21,7 +28,11 @@ export function isAuthRevokedFailure(message: string): boolean {
 }
 
 export function isDeadQueryFailure(message: string): boolean {
-  return QUERY_CLOSED.test(message) || isAuthRevokedFailure(message);
+  return (
+    QUERY_CLOSED.test(message) ||
+    STEERED_TOOL_QUERY_ENDED.test(message) ||
+    isAuthRevokedFailure(message)
+  );
 }
 
 export const RELOGIN_HINT =
