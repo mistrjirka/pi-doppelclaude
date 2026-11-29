@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- Update the pinned Agent SDK to 0.3.332. Verify unit and native offline SDK fixtures, including pending-input and cache-prefix preservation.
+
 - Recover once from Claude Code’s `ede_diagnostic` tool-continuation failure after user steering, preserving pending input and tool results without replaying visible output or aborted requests.
 
 ## 0.14.17 — 2026-11-25
