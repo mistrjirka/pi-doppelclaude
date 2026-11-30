@@ -2,6 +2,10 @@
 
 # Changelog
 
+## 0.14.19 — 2026-11-30
+
+- Require exact registered MCP tool names in the rewritten Pi tool instructions. Short tool names are not callable through the bridge. Preserve custom explanatory notes and the existing unknown-tool rejection safeguard.
+
 ## 0.14.18 — 2026-11-29
 
 - Recover missing or incomplete assistant text from completed Claude SDK blocks before dispatching tools, without repeating streamed text or tool calls.

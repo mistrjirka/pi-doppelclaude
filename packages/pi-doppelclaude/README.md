@@ -120,7 +120,7 @@ You are an expert coding assistant operating inside pi, a coding agent harness. 
 
 ### `toolNameNote`
 
-Inserted just before pi's `Available tools:` section. pi exposes its tools to Claude Code with MCP-prefixed names, so you might want to explain that `mcp__custom-tools__bash` and the `bash` tool described below it are the same thing.
+Inserted just before pi's `Available tools:` section. The bridge adds a mandatory instruction to call the exact MCP-prefixed registered name, regardless of this optional explanatory prose.
 
 ### `documentation.heading` and `documentation.instructions`
 
@@ -142,7 +142,7 @@ The agent still needs to be told those docs exist and when to read them, so keep
 
 ```json
 {
-  "toolNameNote": "Tool names arrive with a prefix when you call them, but the instructions below refer to them bare. Calling `mcp__custom-tools__bash` is what the `bash` tool means.",
+  "toolNameNote": "The tool descriptions below use short names.",
   "documentation": {
     "heading": "Assistant implementation docs (read when the user asks about this assistant, its extensions, themes, or skills):",
     "instructions": [

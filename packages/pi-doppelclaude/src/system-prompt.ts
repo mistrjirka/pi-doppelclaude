@@ -1,5 +1,6 @@
 import type { SettingSource } from "@anthropic-ai/claude-agent-sdk";
 import { getSystemMessageText, type SystemMessage } from "@earendil-works/pi-ai";
+import { MCP_TOOL_PREFIX } from "doppelclaude/skills";
 import type { SystemPromptReplacements } from "./settings.js";
 
 // "pi" mode isolates Claude Code's filesystem settings ([] = no setting sources);
@@ -76,6 +77,12 @@ function rewriteDocsSection(
   ].join("\n");
 }
 
+// The namespace is a bridge protocol requirement, not a configurable style preference.
+const BRIDGED_TOOL_NAMES =
+  `Call tools using their exact registered names, including the ${MCP_TOOL_PREFIX} prefix. ` +
+  `Short names in the descriptions are not callable. For example, when bash is available, ` +
+  `call ${MCP_TOOL_PREFIX}bash, not bash.`;
+
 function replacePiSections(
   sections: Record<string, string | null>,
   replacements: SystemPromptReplacements,
@@ -83,7 +90,7 @@ function replacePiSections(
   return {
     ...sections,
     preamble: replacements.identity,
-    tools: `${replacements.toolNameNote}\n\n${requireSection(sections, "tools")}`,
+    tools: `${replacements.toolNameNote}\n\n${BRIDGED_TOOL_NAMES}\n\n${requireSection(sections, "tools")}`,
     docs: rewriteDocsSection(requireSection(sections, "docs"), replacements.documentation),
   };
 }

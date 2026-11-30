@@ -42,7 +42,7 @@ describe("rewritePiSystemPrompt", () => {
     };
     const rewritten = rewritePiSystemPrompt(current, REPLACEMENTS);
     assert.ok(rewritten.startsWith("Custom identity."));
-    assert.match(rewritten, /Custom tool note\.\n\n<tools>/);
+    assert.match(rewritten, /Custom tool note\.\n\nCall tools using their exact registered names,.*\n\n<tools>/);
     assert.match(rewritten, /<docs>\nCustom docs:/);
     assert.match(rewritten, /- Main documentation: \/opt\/pi\/README\.md/);
     for (const wording of [PI_IDENTITY, PI_1_5_IDENTITY, PI_DOCS_HEADING, PI_1_5_DOCS_HEADING]) {
@@ -112,8 +112,19 @@ describe("rewritePiSystemPrompt", () => {
     const rewritten = rewritePiSystemPrompt(SYSTEM_MESSAGE, REPLACEMENTS);
 
     assert.ok(rewritten.startsWith("Custom identity."));
-    assert.match(rewritten, /Custom tool note\.\n\n<tools>\n/);
+    assert.match(rewritten, /Custom tool note\.\n\nCall tools using their exact registered names,.*\n\n<tools>\n/);
     assert.doesNotMatch(rewritten, new RegExp(PI_IDENTITY));
+  });
+
+  it("requires the registered MCP name even when custom wording is ambiguous", () => {
+    const rewritten = rewritePiSystemPrompt(piSystemMessage("- bash: run a command"), {
+      ...REPLACEMENTS,
+      toolNameNote: "Tool calls can use namespace prefixes.",
+    });
+    assert.match(rewritten, /Tool calls can use namespace prefixes\./);
+    assert.match(rewritten, /including the mcp__custom-tools__ prefix/);
+    assert.match(rewritten, /Short names in the descriptions are not callable/);
+    assert.match(rewritten, /call mcp__custom-tools__bash, not bash/);
   });
 
   it("substitutes replacement prose literally rather than as a pattern", () => {
@@ -124,7 +135,7 @@ describe("rewritePiSystemPrompt", () => {
     });
 
     assert.ok(rewritten.startsWith("Cost is $& per $1 unit."));
-    assert.match(rewritten, /Note \$&\.\n\n<tools>\n/);
+    assert.match(rewritten, /Note \$&\.\n\nCall tools using their exact registered names,.*\n\n<tools>\n/);
     assert.match(rewritten, /<docs>\nDocs \$&:\n/);
     assert.match(rewritten, /- Line \$1\./);
   });
