@@ -71,18 +71,20 @@ export interface TurnPlan {
 export function planTurn(input: {
   model: Model<Api>;
   piSystemMessage: SystemMessage | undefined;
+  toolNames: ReadonlyMap<string, string>;
   options: SimpleStreamOptions | undefined;
   providerSettings: ProviderSettings;
   /** Only the host's own query outlives its turn; its CLI log is the root one. */
   oneShot: boolean;
 }): TurnPlan {
-  const { model, piSystemMessage, options, providerSettings, oneShot } = input;
+  const { model, piSystemMessage, toolNames, options, providerSettings, oneShot } = input;
   const cwd = (options as { cwd?: string } | undefined)?.cwd ?? process.cwd();
   const systemPromptMode = providerSettings.systemPromptMode;
   const systemPrompt = buildClaudeSystemPrompt(
     piSystemMessage,
     systemPromptMode,
     providerSettings.systemPromptReplacements,
+    toolNames,
   );
   const settingSources = settingSourcesFor(systemPromptMode);
   const claudeExecutable = providerSettings.pathToClaudeCodeExecutable;

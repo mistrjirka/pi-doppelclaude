@@ -1,6 +1,5 @@
 import type { SettingSource } from "@anthropic-ai/claude-agent-sdk";
 import { getSystemMessageText, type SystemMessage } from "@earendil-works/pi-ai";
-import { MCP_TOOL_PREFIX } from "doppelclaude/skills";
 import type { SystemPromptReplacements } from "./settings.js";
 
 // "pi" mode isolates Claude Code's filesystem settings ([] = no setting sources);
@@ -77,20 +76,37 @@ function rewriteDocsSection(
   ].join("\n");
 }
 
-// The namespace is a bridge protocol requirement, not a configurable style preference.
-const BRIDGED_TOOL_NAMES =
-  `Call tools using their exact registered names, including the ${MCP_TOOL_PREFIX} prefix. ` +
-  `Short names in the descriptions are not callable. For example, when bash is available, ` +
-  `call ${MCP_TOOL_PREFIX}bash, not bash.`;
+// These shipped/configured notes describe the old short-name list. Keep custom
+// instructions, but do not send obsolete naming advice with the qualified list.
+const LEGACY_TOOL_NAME_NOTES = new Set([
+  "Tool calls can use namespace prefixes. Match these to the tool descriptions that follow.",
+  "The tool descriptions below use short names.",
+  "Tool names arrive with a prefix when you call them, but the instructions below refer to them bare. Calling `mcp__custom-tools__bash` is what the `bash` tool means.",
+]);
+
+function rewriteToolsSection(
+  section: string,
+  note: string,
+  toolNames: ReadonlyMap<string, string>,
+): string {
+  // Change only generated list labels. Descriptions may contain shell commands,
+  // code, or instructions that refer to tools by their short names.
+  const qualified = section.replace(/^(- )([A-Za-z0-9_-]+)(:)/gm, (line, bullet, name, colon) => {
+    const registered = toolNames.get(name);
+    return registered ? `${bullet}${registered}${colon}` : line;
+  });
+  return LEGACY_TOOL_NAME_NOTES.has(note.trim()) ? qualified : `${note}\n\n${qualified}`;
+}
 
 function replacePiSections(
   sections: Record<string, string | null>,
   replacements: SystemPromptReplacements,
+  toolNames: ReadonlyMap<string, string>,
 ): Record<string, string | null> {
   return {
     ...sections,
     preamble: replacements.identity,
-    tools: `${replacements.toolNameNote}\n\n${BRIDGED_TOOL_NAMES}\n\n${requireSection(sections, "tools")}`,
+    tools: rewriteToolsSection(requireSection(sections, "tools"), replacements.toolNameNote, toolNames),
     docs: rewriteDocsSection(requireSection(sections, "docs"), replacements.documentation),
   };
 }
@@ -111,6 +127,7 @@ export type ClaudeSystemPrompt =
 export function rewritePiSystemPrompt(
   message: SystemMessage,
   replacements: SystemPromptReplacements,
+  toolNames: ReadonlyMap<string, string> = new Map(),
 ): string {
   // Pi builds `tools`, `rules`, and `docs` only alongside its own preamble, so a prompt without
   // them — a preamble set in settings, a forced prompt, or a call that never went through pi's
@@ -128,7 +145,7 @@ export function rewritePiSystemPrompt(
     );
   }
   const rewritten = piBuilt
-    ? getSystemMessageText({ ...message, sections: replacePiSections(sections, replacements) })
+    ? getSystemMessageText({ ...message, sections: replacePiSections(sections, replacements, toolNames) })
     : getSystemMessageText(message);
 
   // Sections are not the only place pi's wording can ride in. `content` carries the whole flat
@@ -146,6 +163,7 @@ export function buildClaudeSystemPrompt(
   piSystemMessage: SystemMessage | undefined,
   mode: "claude-code" | "pi" | "append",
   replacements: SystemPromptReplacements | undefined,
+  toolNames: ReadonlyMap<string, string> = new Map(),
 ): ClaudeSystemPrompt {
   if (mode === "claude-code") return { type: "preset", preset: "claude_code" };
   if (!replacements) {
@@ -153,7 +171,7 @@ export function buildClaudeSystemPrompt(
   }
 
   const rewrittenPiPrompt = piSystemMessage
-    ? rewritePiSystemPrompt(piSystemMessage, replacements)
+    ? rewritePiSystemPrompt(piSystemMessage, replacements, toolNames)
     : "";
   // Claude Code puts its own identity in a separate system block right before ours and
   // joins nothing between them, so without this the two run together as "…Agent SDK.You are".

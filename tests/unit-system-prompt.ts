@@ -42,7 +42,7 @@ describe("rewritePiSystemPrompt", () => {
     };
     const rewritten = rewritePiSystemPrompt(current, REPLACEMENTS);
     assert.ok(rewritten.startsWith("Custom identity."));
-    assert.match(rewritten, /Custom tool note\.\n\nCall tools using their exact registered names,.*\n\n<tools>/);
+    assert.match(rewritten, /Custom tool note\.\n\n<tools>/);
     assert.match(rewritten, /<docs>\nCustom docs:/);
     assert.match(rewritten, /- Main documentation: \/opt\/pi\/README\.md/);
     for (const wording of [PI_IDENTITY, PI_1_5_IDENTITY, PI_DOCS_HEADING, PI_1_5_DOCS_HEADING]) {
@@ -112,19 +112,42 @@ describe("rewritePiSystemPrompt", () => {
     const rewritten = rewritePiSystemPrompt(SYSTEM_MESSAGE, REPLACEMENTS);
 
     assert.ok(rewritten.startsWith("Custom identity."));
-    assert.match(rewritten, /Custom tool note\.\n\nCall tools using their exact registered names,.*\n\n<tools>\n/);
+    assert.match(rewritten, /Custom tool note\.\n\n<tools>\n/);
     assert.doesNotMatch(rewritten, new RegExp(PI_IDENTITY));
   });
 
-  it("requires the registered MCP name even when custom wording is ambiguous", () => {
-    const rewritten = rewritePiSystemPrompt(piSystemMessage("- bash: run a command"), {
-      ...REPLACEMENTS,
-      toolNameNote: "Tool calls can use namespace prefixes.",
-    });
-    assert.match(rewritten, /Tool calls can use namespace prefixes\./);
-    assert.match(rewritten, /including the mcp__custom-tools__ prefix/);
-    assert.match(rewritten, /Short names in the descriptions are not callable/);
-    assert.match(rewritten, /call mcp__custom-tools__bash, not bash/);
+  it("uses the registered names for tool list labels without rewriting descriptions", () => {
+    const tools = new Map([
+      ["bash", "mcp__custom-tools__bash"],
+      ["read", "mcp__custom-tools__read"],
+      ["mcp__custom-tools__read", "mcp__custom-tools__read"],
+    ]);
+    const rewritten = rewritePiSystemPrompt(
+      piSystemMessage("- bash: run bash -c commands\n- read: read a file\n- mcp__custom-tools__read: already qualified"),
+      REPLACEMENTS,
+      tools,
+    );
+    assert.match(rewritten, /- mcp__custom-tools__bash: run bash -c commands/);
+    assert.match(rewritten, /- mcp__custom-tools__read: read a file/);
+    assert.match(rewritten, /- mcp__custom-tools__read: already qualified/);
+    assert.doesNotMatch(rewritten, /^- bash:/m);
+    assert.doesNotMatch(rewritten, /mcp__custom-tools__mcp__custom-tools__/);
+    assert.match(rewritten, /Custom tool note\./);
+  });
+
+  it("omits obsolete short-name notes without altering user-supplied prose", () => {
+    const tools = new Map([["bash", "mcp__custom-tools__bash"]]);
+    for (const note of [
+      "Tool calls can use namespace prefixes. Match these to the tool descriptions that follow.",
+      "The tool descriptions below use short names.",
+    ]) {
+      const rewritten = rewritePiSystemPrompt(piSystemMessage("- bash: run a command"), {
+        ...REPLACEMENTS,
+        toolNameNote: note,
+      }, tools);
+      assert.ok(!rewritten.includes(note));
+      assert.match(rewritten, /- mcp__custom-tools__bash: run a command/);
+    }
   });
 
   it("substitutes replacement prose literally rather than as a pattern", () => {
@@ -135,7 +158,7 @@ describe("rewritePiSystemPrompt", () => {
     });
 
     assert.ok(rewritten.startsWith("Cost is $& per $1 unit."));
-    assert.match(rewritten, /Note \$&\.\n\nCall tools using their exact registered names,.*\n\n<tools>\n/);
+    assert.match(rewritten, /Note \$&\.\n\n<tools>\n/);
     assert.match(rewritten, /<docs>\nDocs \$&:\n/);
     assert.match(rewritten, /- Line \$1\./);
   });

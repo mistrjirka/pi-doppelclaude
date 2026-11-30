@@ -2,6 +2,10 @@
 
 # Changelog
 
+## 0.14.20 — 2026-11-30
+
+- Match generated Pi tool labels to the actual registered MCP tool names. Omit obsolete short-name notes rather than adding a second instruction. Preserve custom prose, tool dispatch, permissions, and rejected-call handling.
+
 ## 0.14.19 — 2026-11-30
 
 - Require exact registered MCP tool names in the rewritten Pi tool instructions. Short tool names are not callable through the bridge. Preserve custom explanatory notes and the existing unknown-tool rejection safeguard.

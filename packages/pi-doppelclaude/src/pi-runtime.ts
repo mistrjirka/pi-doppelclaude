@@ -76,6 +76,7 @@ export function createPiBridgeRuntime(dependencies: PiBridgeRuntimeDependencies)
     const plan = planTurn({
       model,
       piSystemMessage: transcript.systemMessage,
+      toolNames: turnTools.customToolNameToSdk,
       options,
       providerSettings: dependencies.providerSettings,
       oneShot: !persistent,

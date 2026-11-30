@@ -126,7 +126,7 @@ You are an expert coding assistant operating inside pi, a coding agent harness. 
 
 ### `toolNameNote`
 
-Inserted just before pi's `Available tools:` section. The bridge adds a mandatory instruction to call the exact MCP-prefixed registered name, regardless of this optional explanatory prose.
+Inserted just before Pi's tools section. The bridge rewrites tool list labels to their registered MCP names automatically. Obsolete built-in short-name notes are omitted; custom notes are preserved.
 
 ### `documentation.heading` and `documentation.instructions`
 
@@ -148,7 +148,7 @@ The agent still needs to be told those docs exist and when to read them, so keep
 
 ```json
 {
-  "toolNameNote": "The tool descriptions below use short names.",
+  "toolNameNote": "Use the tool descriptions below.",
   "documentation": {
     "heading": "Assistant implementation docs (read when the user asks about this assistant, its extensions, themes, or skills):",
     "instructions": [
