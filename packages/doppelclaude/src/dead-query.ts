@@ -27,11 +27,13 @@ export function isAuthRevokedFailure(message: string): boolean {
   );
 }
 
+export function isSteeredToolQueryEnded(message: string): boolean {
+  return STEERED_TOOL_QUERY_ENDED.test(message);
+}
+
 export function isDeadQueryFailure(message: string): boolean {
   return (
-    QUERY_CLOSED.test(message) ||
-    STEERED_TOOL_QUERY_ENDED.test(message) ||
-    isAuthRevokedFailure(message)
+    QUERY_CLOSED.test(message) || isSteeredToolQueryEnded(message) || isAuthRevokedFailure(message)
   );
 }
 

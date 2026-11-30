@@ -601,44 +601,74 @@ describe("dead query retry", () => {
     );
   });
 
-  it("recovers an in-band SDK EDE result after steering a tool wait", async () => {
-    const { runtime, spawned } = makeHarness([
-      { stayOpen: true, messages: toolCallEvents() },
-      { messages: [...textEvents("answered new input"), successResult] },
-    ]);
-    const continuation = await deliverToolResult(runtime, [
-      ...toolTurn,
-      { role: "user", content: STEERING },
-    ]);
-    await until(() => spawned[0]?.prompts.length === 2, "queued steering");
-    spawned[0].emit([edeResult]);
-    await until(() => spawned[1]?.prompts.length === 1, "fresh query receives steering");
-    assert.equal(spawned[1].prompts[0]?.message.content, STEERING);
-    await continuation.done;
-    assert.equal(spawned.length, 2);
-    assert.deepEqual(texts(continuation.events), ["answered new input"]);
-    assert.equal(terminalError(continuation.events), null);
-    assert.equal(continuation.events.filter((event) => event.type === "start").length, 1);
-  });
+  const interruptedEdeResult = { ...edeResult, terminal_reason: "aborted_tools" } as SDKMessage;
+  for (const [label, result] of [
+    ["terminal", edeResult],
+    ["interrupted", interruptedEdeResult],
+  ] as const) {
+    it(`recovers a ${label} SDK EDE result after steering a tool wait`, async () => {
+      const { runtime, spawned } = makeHarness([
+        { stayOpen: true, messages: toolCallEvents() },
+        { messages: [...textEvents("answered new input"), successResult] },
+      ]);
+      const continuation = await deliverToolResult(runtime, [
+        ...toolTurn,
+        { role: "user", content: STEERING },
+      ]);
+      await until(() => spawned[0]?.prompts.length === 2, "queued steering");
+      spawned[0].emit([result]);
+      await until(() => spawned[1]?.prompts.length === 1, "fresh query receives steering");
+      assert.equal(spawned[1].prompts[0]?.message.content, STEERING);
+      await continuation.done;
+      assert.equal(spawned.length, 2);
+      assert.deepEqual(texts(continuation.events), ["answered new input"]);
+      assert.equal(terminalError(continuation.events), null);
+      assert.equal(continuation.events.filter((event) => event.type === "start").length, 1);
+    });
 
-  it("reports a repeated EDE diagnostic after one recovery attempt", async () => {
-    const { runtime, spawned } = makeHarness([
-      { messages: [edeResult] },
-      { messages: [edeResult] },
-    ]);
-    const turn = record(stream(runtime, prompt));
+    it(`reports a repeated ${label} EDE diagnostic after one recovery attempt`, async () => {
+      const { runtime, spawned } = makeHarness([{ messages: [result] }, { messages: [result] }]);
+      const turn = record(stream(runtime, prompt));
+      await turn.done;
+      assert.equal(spawned.length, 2);
+      assert.equal(terminalError(turn.events), EDE);
+    });
+
+    it(`does not retry the ${label} EDE diagnostic after output is visible`, async () => {
+      const { runtime, spawned } = makeHarness([{ messages: [...textEvents("partial"), result] }]);
+      const turn = record(stream(runtime, prompt));
+      await turn.done;
+      assert.equal(spawned.length, 1);
+      assert.deepEqual(texts(turn.events), ["partial"]);
+      assert.equal(terminalError(turn.events), EDE);
+    });
+  }
+
+  it("does not retry an interrupted EDE after a deliberate user abort", async () => {
+    const controller = new AbortController();
+    const { runtime, spawned } = makeHarness([{ stayOpen: true, hangOnInterrupt: true }]);
+    const turn = record(
+      stream(runtime, prompt, { signal: controller.signal } as SimpleStreamOptions),
+    );
+    await until(() => spawned[0]?.prompts.length === 1, "the turn to reach a live query");
+    controller.abort();
+    spawned[0].emit([interruptedEdeResult]);
     await turn.done;
-    assert.equal(spawned.length, 2);
-    assert.equal(terminalError(turn.events), EDE);
+    assert.equal(spawned.length, 1);
+    assert.equal(turn.events.at(-1)?.type, "error");
+    await runtime.clear("test complete");
   });
 
-  it("does not retry the EDE diagnostic after output is visible", async () => {
-    const { runtime, spawned } = makeHarness([{ messages: [...textEvents("partial"), edeResult] }]);
+  it("does not retry an unrelated interrupted tool result", async () => {
+    const result = {
+      ...interruptedEdeResult,
+      errors: ["Tool execution interrupted"],
+    } as SDKMessage;
+    const { runtime, spawned } = makeHarness([{ messages: [result] }]);
     const turn = record(stream(runtime, prompt));
     await turn.done;
     assert.equal(spawned.length, 1);
-    assert.deepEqual(texts(turn.events), ["partial"]);
-    assert.equal(terminalError(turn.events), EDE);
+    assert.equal(terminalError(turn.events), "Tool execution interrupted");
   });
 
   it("does not import an in-flight task before a reentrant recall message", async () => {

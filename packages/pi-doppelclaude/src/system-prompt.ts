@@ -106,7 +106,11 @@ function replacePiSections(
   return {
     ...sections,
     preamble: replacements.identity,
-    tools: rewriteToolsSection(requireSection(sections, "tools"), replacements.toolNameNote, toolNames),
+    tools: rewriteToolsSection(
+      requireSection(sections, "tools"),
+      replacements.toolNameNote,
+      toolNames,
+    ),
     docs: rewriteDocsSection(requireSection(sections, "docs"), replacements.documentation),
   };
 }
@@ -145,7 +149,10 @@ export function rewritePiSystemPrompt(
     );
   }
   const rewritten = piBuilt
-    ? getSystemMessageText({ ...message, sections: replacePiSections(sections, replacements, toolNames) })
+    ? getSystemMessageText({
+        ...message,
+        sections: replacePiSections(sections, replacements, toolNames),
+      })
     : getSystemMessageText(message);
 
   // Sections are not the only place pi's wording can ride in. `content` carries the whole flat

@@ -123,7 +123,9 @@ describe("rewritePiSystemPrompt", () => {
       ["mcp__custom-tools__read", "mcp__custom-tools__read"],
     ]);
     const rewritten = rewritePiSystemPrompt(
-      piSystemMessage("- bash: run bash -c commands\n- read: read a file\n- mcp__custom-tools__read: already qualified"),
+      piSystemMessage(
+        "- bash: run bash -c commands\n- read: read a file\n- mcp__custom-tools__read: already qualified",
+      ),
       REPLACEMENTS,
       tools,
     );
@@ -141,10 +143,14 @@ describe("rewritePiSystemPrompt", () => {
       "Tool calls can use namespace prefixes. Match these to the tool descriptions that follow.",
       "The tool descriptions below use short names.",
     ]) {
-      const rewritten = rewritePiSystemPrompt(piSystemMessage("- bash: run a command"), {
-        ...REPLACEMENTS,
-        toolNameNote: note,
-      }, tools);
+      const rewritten = rewritePiSystemPrompt(
+        piSystemMessage("- bash: run a command"),
+        {
+          ...REPLACEMENTS,
+          toolNameNote: note,
+        },
+        tools,
+      );
       assert.ok(!rewritten.includes(note));
       assert.match(rewritten, /- mcp__custom-tools__bash: run a command/);
     }

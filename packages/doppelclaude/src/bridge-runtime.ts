@@ -43,7 +43,7 @@ import {
   summarizeCachedInput,
 } from "./cached-compaction.js";
 import type { CommandUsageObservation, CoreResponseEvent } from "./core-response.js";
-import { isDeadQueryFailure } from "./dead-query.js";
+import { isDeadQueryFailure, isSteeredToolQueryEnded } from "./dead-query.js";
 import { debug, diagDump, makeCliDebugOptions } from "./debug.js";
 import {
   applySessionSync,
@@ -880,9 +880,16 @@ export function createBridgeRuntime(dependencies: BridgeRuntimeDependencies = {}
               cacheWrite: result.usage.cache_creation_input_tokens ?? 0,
             },
           });
-          // Claude Code can report a dead-query failure as a result instead of a rejection —
-          // notably a revoked token, which it answers rather than throws.
-          if (verdict?.type === "terminal" && retryDeadQuery(queryCtx, verdict.message, "rebuild"))
+          // Claude Code can report a dead-query failure as a result instead of a rejection.
+          // The steering EDE can also be classified as interrupted (aborted_tools).
+          // Retry only that specific interrupted failure, retaining the usual abort,
+          // visible-output and single-retry guards inside retryDeadQuery.
+          if (
+            verdict &&
+            verdict.type !== "reusable" &&
+            (verdict.type === "terminal" || isSteeredToolQueryEnded(verdict.message)) &&
+            retryDeadQuery(queryCtx, verdict.message, "rebuild")
+          )
             return;
           if (queryCtx.turnAborted) emitTerminalError(queryCtx, "aborted", "Operation aborted");
           else {
