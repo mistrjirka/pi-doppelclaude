@@ -2,6 +2,10 @@
 
 # Changelog
 
+## 0.14.22 — 2026-12-01
+
+- Update the pinned Claude Agent SDK to 0.3.333. Validate offline SDK fixtures, steering EDE recovery, pending input, and cache-preserving tool continuations.
+
 ## 0.14.21 — 2026-11-30
 
 - Recover the specific steering EDE diagnostic when the Claude SDK reports an interrupted tool continuation (`aborted_tools`), not only a terminal error. Preserve pending user input and tool results, retry once, and never replay a deliberately cancelled turn or already-visible assistant output.
