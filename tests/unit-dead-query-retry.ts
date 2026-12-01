@@ -71,6 +71,7 @@ interface SpawnedQuery {
   /** The runtime closed this query's input. A live query whose input is already closed is
    *  a one-shot: the turn it was spawned for is all of it. */
   promptsEnded: boolean;
+  interrupts: number;
 }
 
 function makeHarness(scripts: QueryScript[]) {
@@ -86,6 +87,7 @@ function makeHarness(scripts: QueryScript[]) {
       let pendingError = script.throwAfterMessages ?? null;
       const prompts: SDKUserMessage[] = [];
       let promptsEnded = false;
+      let interrupts = 0;
       void (async () => {
         for await (const message of request.prompt) prompts.push(message);
         promptsEnded = true;
@@ -101,6 +103,9 @@ function makeHarness(scripts: QueryScript[]) {
         prompts,
         get promptsEnded() {
           return promptsEnded;
+        },
+        get interrupts() {
+          return interrupts;
         },
       });
       for (const message of script.messages ?? []) queue.push(message);
@@ -123,6 +128,7 @@ function makeHarness(scripts: QueryScript[]) {
           if (script.failControl) throw new Error(script.failControl);
         },
         interrupt: async () => {
+          interrupts++;
           if (script.hangOnInterrupt) return new Promise(() => {});
           return {};
         },
@@ -557,6 +563,34 @@ describe("dead query retry", () => {
     spawned[1].emit([...textEvents("a.txt"), successResult]);
     await continuation.done;
     assert.deepEqual(texts(continuation.events), ["a.txt"]);
+  });
+
+  it("binds cancellation to the current tool-result continuation rather than the previous request", async () => {
+    const previous = new AbortController();
+    const current = new AbortController();
+    const { runtime, spawned } = makeHarness([
+      { stayOpen: true, messages: toolCallEvents(), hangOnInterrupt: true },
+    ]);
+    const first = record(stream(runtime, prompt, { signal: previous.signal }, [bashTool]));
+    await first.done;
+    const continuation = record(
+      stream(
+        runtime,
+        [...toolTurn, { role: "user", content: STEERING }],
+        { signal: current.signal },
+        [bashTool],
+      ),
+    );
+    await until(() => spawned[0]?.prompts.length === 2, "steering queued during continuation");
+    previous.abort();
+    const afterPrevious = spawned[0].interrupts;
+    current.abort();
+    const afterCurrent = spawned[0].interrupts;
+    spawned[0].fail(QUERY_CLOSED);
+    await continuation.done;
+    await runtime.clear("test complete");
+    assert.equal(afterPrevious, 0, "old request still cancelled the live continuation");
+    assert.equal(afterCurrent, 1, "current request did not cancel its continuation");
   });
 
   it("carries steering forward when the query dies holding it", async () => {

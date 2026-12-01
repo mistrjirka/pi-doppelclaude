@@ -1085,6 +1085,7 @@ export function createBridgeRuntime(dependencies: BridgeRuntimeDependencies = {}
     /** Wires pi's abort signal for this call to the query that answers it. */
     function attachAbortTo(queryCtx: QueryContext): void {
       queryCtx.abortCleanup?.();
+      queryCtx.abortCleanup = null;
       if (!request.signal) return;
       let killTimer: ReturnType<typeof setTimeout> | undefined;
       const onAbort = () => {
@@ -1298,6 +1299,11 @@ export function createBridgeRuntime(dependencies: BridgeRuntimeDependencies = {}
                 trigger: "continuation_replay",
               });
             };
+
+      // Each tool-result continuation is a new client request, even though it
+      // reuses the same SDK query. Retire the preceding cancellation listener.
+      attachAbortTo(resultCtx);
+      if (request.signal?.aborted) return stream;
 
       if (hasUserInput) {
         if (!resultCtx.inputQueue) {
