@@ -4,6 +4,8 @@
 
 ## 0.14.22 — 2026-12-01
 
+- Bind cancellation to the current tool-result continuation instead of the previous model request. Preserve user steering during a running tool without silently aborting the next response.
+
 - Update the pinned Claude Agent SDK to 0.3.333. Validate offline SDK fixtures, steering EDE recovery, pending input, and cache-preserving tool continuations.
 
 ## 0.14.21 — 2026-11-30
