@@ -2,6 +2,10 @@
 
 # Changelog
 
+## 0.14.23 — 2026-12-03
+
+- Serialize instant steering behind the interrupted Claude query until the SDK acknowledges cancellation and settles the previous turn. Reuse the original session instead of spawning an overlapping child, preserving the prompt cache and transcript. Safely fence failed interruptions and drop cancelled successor requests.
+
 ## 0.14.22 — 2026-12-01
 
 - Bind cancellation to the current tool-result continuation instead of the previous model request. Preserve user steering during a running tool without silently aborting the next response.
