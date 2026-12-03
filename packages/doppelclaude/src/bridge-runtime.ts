@@ -42,7 +42,12 @@ import {
   observedCacheTiming,
   summarizeCachedInput,
 } from "./cached-compaction.js";
-import type { CommandUsageObservation, CoreResponseEvent } from "./core-response.js";
+import {
+  type CommandUsageObservation,
+  type CoreResponseEvent,
+  createCommandId,
+  createCoreResponse,
+} from "./core-response.js";
 import { isDeadQueryFailure, isSteeredToolQueryEnded } from "./dead-query.js";
 import { debug, diagDump, makeCliDebugOptions } from "./debug.js";
 import {
@@ -468,6 +473,12 @@ export function createBridgeRuntime(dependencies: BridgeRuntimeDependencies = {}
 
   type QueryCloseMode = "drain" | "force";
 
+  function finishInterruptSettlement(c: QueryContext): void {
+    const settlement = c.interruptSettlement;
+    c.interruptSettlement = null;
+    settlement?.resolve();
+  }
+
   function closeQueryContext(c: QueryContext, label: string, mode: QueryCloseMode): Promise<void> {
     const doppel = c.doppel;
     // A force close abandons the query mid-turn, so pi's history and the Claude Code session
@@ -478,7 +489,10 @@ export function createBridgeRuntime(dependencies: BridgeRuntimeDependencies = {}
     // Nothing can address an ephemeral again once its own turn is over.
     if (doppel.kind === "ephemeral" && c === doppel.context) doppels.discard(doppel);
     if (c.closeCompletion) return c.closeCompletion;
-    if (!c.activeQuery && !c.inputQueue) return c.completion ?? Promise.resolve();
+    if (!c.activeQuery && !c.inputQueue) {
+      finishInterruptSettlement(c);
+      return c.completion ?? Promise.resolve();
+    }
     debug(`provider: closing query (${label}) mode=${mode} persistent=${c.persistent}`);
     c.closing = true;
     c.abortCleanup?.();
@@ -534,6 +548,7 @@ export function createBridgeRuntime(dependencies: BridgeRuntimeDependencies = {}
       // nothing-to-close guard above hand it back raw, so the next caller to ask "anything to close?"
       // inherits the corpse of a query that died long before it got here.
       if (c.completion === completion) c.completion = null;
+      finishInterruptSettlement(c);
     };
     const closeCompletion = completion.then(finishClose, finishClose);
     c.closeCompletion = closeCompletion;
@@ -685,6 +700,7 @@ export function createBridgeRuntime(dependencies: BridgeRuntimeDependencies = {}
     debug(
       "provider: interrupted query is reusable after empty receipt and terminal abort metadata",
     );
+    finishInterruptSettlement(c);
   }
 
   function rememberInput(context: QueryContext, request: RuntimeRequest): void {
@@ -1044,12 +1060,53 @@ export function createBridgeRuntime(dependencies: BridgeRuntimeDependencies = {}
   /** Frontend-neutral entry point. The request is already Anthropic history and SDK policy. */
   function run(
     request: RuntimeRequest,
+    native = new PushQueue<CoreResponseEvent>(),
   ): import("./core-response.js").PushStream<CoreResponseEvent> {
     if (request.ephemeral === Boolean(request.conversationKey))
       throw new Error(
         "RuntimeRequest must provide exactly one of conversationKey or ephemeral: true",
       );
-    const native = new PushQueue<CoreResponseEvent>();
+    // An instant steer may reach us before the primary query's interrupt
+    // receipt and terminal result. It is the successor to that query, not a
+    // reentrant reader. Wait for both before inspecting the cursor, partitioning
+    // the prompt, or deciding whether the persistent query is reusable.
+    const addressed = request.conversationKey
+      ? doppels.all().find((doppel) => doppel.key === request.conversationKey)
+      : undefined;
+    const settlement = addressed?.context.interruptSettlement;
+    if (addressed && settlement) {
+      debug(`provider: waiting for interrupt settlement (doppel=${addressed.label})`);
+      const signal = request.signal;
+      let cancelled = false;
+      const failWaiting = (reason: "aborted" | "error", message: string) => {
+        const { record } = createCoreResponse(createCommandId(), request.model, native);
+        record.lifecycle = "failed";
+        record.error = { reason, message };
+        native.push({ type: "terminal_error", reason, message, response: record });
+        native.end();
+      };
+      const onAbort = () => {
+        cancelled = true;
+        failWaiting("aborted", "Operation aborted");
+      };
+      if (signal?.aborted) onAbort();
+      else signal?.addEventListener("abort", onAbort, { once: true });
+      void settlement.promise.then(() => {
+        signal?.removeEventListener("abort", onAbort);
+        if (cancelled) return;
+        try {
+          if (!doppels.all().includes(addressed)) {
+            failWaiting("aborted", "Conversation closed while waiting for interruption");
+            return;
+          }
+          debug(`provider: interrupt settled; continuing doppel=${addressed.label}`);
+          run(request, native);
+        } catch (error) {
+          failWaiting("error", errorMessage(error));
+        }
+      });
+      return native;
+    }
     const stream = native;
     const model = request.model;
     const nativeMessages = request.messages;
@@ -1089,6 +1146,13 @@ export function createBridgeRuntime(dependencies: BridgeRuntimeDependencies = {}
       if (!request.signal) return;
       let killTimer: ReturnType<typeof setTimeout> | undefined;
       const onAbort = () => {
+        if (!queryCtx.interruptSettlement) {
+          let resolve!: () => void;
+          const promise = new Promise<void>((done) => {
+            resolve = done;
+          });
+          queryCtx.interruptSettlement = { promise, resolve };
+        }
         queryCtx.turnAborted = true;
         queryCtx.readyForInput = false;
         queryCtx.releasePendingToolCalls("Operation aborted");

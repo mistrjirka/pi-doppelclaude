@@ -59,6 +59,7 @@ interface QueryScript {
   /** Rejects the control requests a reused query answers before a pushed turn. */
   failControl?: string;
   hangOnInterrupt?: boolean;
+  interruptReceipt?: Promise<{ still_queued: string[] }>;
 }
 
 /** One spawned query, as the handle a test needs to drive or kill it mid-flight. */
@@ -130,7 +131,7 @@ function makeHarness(scripts: QueryScript[]) {
         interrupt: async () => {
           interrupts++;
           if (script.hangOnInterrupt) return new Promise(() => {});
-          return {};
+          return script.interruptReceipt ?? {};
         },
         close: () => queue.end(),
       } as unknown as Query;
@@ -442,6 +443,107 @@ describe("dead query retry", () => {
 
     assert.equal(spawned.length, 1, "an aborted turn was respawned");
     assert.equal(turn.events.at(-1)?.type, "error");
+  });
+
+  const interruptedPrompt = [
+    ...secondPrompt,
+    { role: "assistant", content: [{ type: "text", text: "partial" }], stopReason: "aborted" },
+    { role: "user", content: STEERING },
+  ];
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+
+  for (const receiptFirst of [true, false]) {
+    it(`serializes instant steering behind the interrupted primary (${receiptFirst ? "receipt" : "result"} first)`, async () => {
+      let acknowledge!: (receipt: { still_queued: string[] }) => void;
+      const interruptReceipt = new Promise<{ still_queued: string[] }>((resolve) => {
+        acknowledge = resolve;
+      });
+      const { runtime, spawned } = makeHarness([
+        { stayOpen: true, messages: [...textEvents("first"), successResult], interruptReceipt },
+      ]);
+      await record(stream(runtime, prompt)).done;
+      runtime.test.setHostSession({ sessionId, cursor: 1 });
+      const controller = new AbortController();
+      const interrupted = record(stream(runtime, secondPrompt, { signal: controller.signal }));
+      await until(() => spawned[0]?.prompts.length === 2, "the current primary turn");
+      controller.abort();
+
+      // Pi observes its own abort synchronously and submits the next request
+      // before Claude Code can commit the interrupted turn to its mirror.
+      const steered = record(stream(runtime, interruptedPrompt));
+      const receipt = () => acknowledge({ still_queued: [] });
+      const result = () =>
+        spawned[0].emit([
+          {
+            ...successResult,
+            session_id: sessionId,
+            terminal_reason: "aborted_streaming",
+          } as SDKMessage,
+        ]);
+      if (receiptFirst) receipt();
+      else result();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(spawned.length, 1, "the successor must not spawn a reentrant query");
+      assert.equal(spawned[0].prompts.length, 2, "one cancellation signal is not enough");
+
+      if (receiptFirst) result();
+      else receipt();
+      await interrupted.done;
+      await until(() => spawned[0]?.prompts.length === 3, "the steer on the original query");
+      assert.equal(spawned[0].prompts[2]?.message.content, STEERING);
+      assert.equal(spawned[0].promptsEnded, false);
+      spawned[0].emit([...textEvents("steered"), successResult]);
+      await steered.done;
+      assert.deepEqual(texts(steered.events), ["steered"]);
+      assert.equal(spawned.length, 1);
+      const closing = runtime.clear("test complete");
+      spawned[0].fail(QUERY_CLOSED);
+      await closing;
+    });
+  }
+
+  it("waits for a failed interrupt to fence the old query before rebuilding", async () => {
+    const { runtime, spawned } = makeHarness([
+      { stayOpen: true, messages: [...textEvents("first"), successResult], hangOnInterrupt: true },
+      { messages: [...textEvents("steered"), successResult] },
+    ]);
+    await record(stream(runtime, prompt)).done;
+    runtime.test.setHostSession({ sessionId, cursor: 1 });
+    const controller = new AbortController();
+    const interrupted = record(stream(runtime, secondPrompt, { signal: controller.signal }));
+    await until(() => spawned[0]?.prompts.length === 2, "the current primary turn");
+    controller.abort();
+    const steered = record(stream(runtime, interruptedPrompt));
+    assert.equal(spawned.length, 1);
+    spawned[0].fail(QUERY_CLOSED);
+    await interrupted.done;
+    await steered.done;
+    assert.equal(spawned.length, 2);
+    assert.equal(spawned[0].promptsEnded, true);
+    assert.deepEqual(texts(steered.events), ["steered"]);
+    assert.equal(terminalError(steered.events), null);
+  });
+
+  it("does not deliver a successor cancelled while waiting for the interrupt", async () => {
+    const { runtime, spawned } = makeHarness([
+      { stayOpen: true, messages: [...textEvents("first"), successResult], hangOnInterrupt: true },
+    ]);
+    await record(stream(runtime, prompt)).done;
+    runtime.test.setHostSession({ sessionId, cursor: 1 });
+    const controller = new AbortController();
+    const interrupted = record(stream(runtime, secondPrompt, { signal: controller.signal }));
+    await until(() => spawned[0]?.prompts.length === 2, "the current primary turn");
+    controller.abort();
+    const successor = new AbortController();
+    const steered = record(stream(runtime, interruptedPrompt, { signal: successor.signal }));
+    successor.abort();
+    await steered.done;
+    assert.equal(steered.events.at(-1)?.type, "error");
+    spawned[0].fail(QUERY_CLOSED);
+    await interrupted.done;
+    await runtime.clear("test complete");
+    assert.equal(spawned.length, 1);
+    assert.equal(spawned[0].prompts.length, 2);
   });
 
   it("never replays a turn whose output already reached pi", async () => {

@@ -129,6 +129,9 @@ export class QueryContext {
   closeCompletion: Promise<void> | null = null;
   localSessionFragment: LocalSessionFragment | null = null;
   turnAborted = false;
+  // Pi can move on as soon as its steering signal fires, before the SDK has
+  // acknowledged cancellation and committed the interrupted turn to its mirror.
+  interruptSettlement: { promise: Promise<void>; resolve: () => void } | null = null;
   turnSawAbortedAssistant = false;
   turnInterruptReceiptReceived = false;
   turnInterruptQueuedIds: string[] = [];
