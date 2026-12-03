@@ -185,6 +185,7 @@ export class QueryContext {
   streamMessageId: string | undefined;
   streamBlockPositions = new Map<number, number>();
   completedTextBlocks = new Set<number>();
+  completedToolInputBlocks = new Set<number>();
   assistantSnapshotIds = new Set<string>();
   nextSnapshotIndex = 0;
 
@@ -193,6 +194,7 @@ export class QueryContext {
     this.streamBlockPositions.clear();
     this.openStreamBlocks.clear();
     this.completedTextBlocks.clear();
+    this.completedToolInputBlocks.clear();
     this.assistantSnapshotIds.clear();
     this.nextSnapshotIndex = 0;
   }

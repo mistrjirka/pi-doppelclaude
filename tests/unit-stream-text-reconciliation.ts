@@ -71,7 +71,7 @@ const stop = [
 ];
 const status = "STATUS BEFORE WAIT.";
 
-async function replay(messages: SDKMessage[]) {
+async function replay(messages: SDKMessage[], expectedArgs: unknown = { path: "a.txt" }) {
   const context = new Doppel("text-reconciliation", "guest").context;
   const stream = beginProjectedCommand(context, model);
   const events: AssistantMessageEvent[] = [];
@@ -108,11 +108,40 @@ async function replay(messages: SDKMessage[]) {
     texts,
   );
   assert.equal(new Set(calls.map((call) => call.id)).size, calls.length);
-  for (const call of calls) assert.deepEqual(call.arguments, { path: "a.txt" });
+  for (const call of calls) assert.deepEqual(call.arguments, expectedArgs);
   return { texts, calls, deltas };
 }
 
 describe("SDK completed text reconciliation", () => {
+  it("recovers nested tool arguments from the completed SDK envelope, even after malformed deltas", async () => {
+    const input = { path: "a.txt", edits: [{ oldText: "before", newText: "after" }] };
+    const call = { ...toolBlock("toolu_nested"), input };
+    const result = await replay(
+      [
+        start(),
+        blockStart(0, { ...call, input: {} }),
+        sdk({
+          type: "content_block_delta",
+          index: 0,
+          delta: {
+            type: "input_json_delta",
+            partial_json: '{"path":"a.txt","edits":[{},"newText"]}',
+          },
+        }),
+        snapshot([call]),
+        sdk({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "input_json_delta", partial_json: "}" },
+        }),
+        blockStop(0),
+        ...stop,
+      ],
+      input,
+    );
+    assert.deepEqual(result.calls[0]?.arguments, input);
+  });
+
   it("keeps ordinary streamed text and its completed envelope exactly once", async () => {
     const result = await replay([
       start(),

@@ -2,6 +2,10 @@
 
 # Changelog
 
+## 0.14.24 — 2026-12-03
+
+- Recover complete nested tool arguments from the SDK's authoritative assistant envelope, matching tool identity and ignoring overlapping late partial deltas. Preserve normal validation.
+
 ## 0.14.23 — 2026-12-03
 
 - Serialize instant steering behind the interrupted Claude query until the SDK acknowledges cancellation and settles the previous turn. Reuse the original session instead of spawning an overlapping child, preserving the prompt cache and transcript. Safely fence failed interruptions and drop cancelled successor requests.

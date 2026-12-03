@@ -313,6 +313,7 @@ export function createProviderStreamRuntime(dependencies: ProviderStreamDependen
       )
         return;
       c.completedTextBlocks.delete(event.index);
+      c.completedToolInputBlocks.delete(event.index);
       if (block.type === "tool_use") {
         c.turnSawToolCall = true;
         c.shownToolCallIds.add(block.id);
@@ -337,6 +338,7 @@ export function createProviderStreamRuntime(dependencies: ProviderStreamDependen
       else if (event.delta.type === "signature_delta" && block.type === "thinking")
         block.signature += event.delta.signature;
       else if (event.delta.type === "input_json_delta" && block.type === "tool_use") {
+        if (c.completedToolInputBlocks.has(event.index)) return;
         open.partialJson += event.delta.partial_json;
         block.input = parsePartialJson(open.partialJson, block.input as Record<string, unknown>);
       }
@@ -412,7 +414,11 @@ export function createProviderStreamRuntime(dependencies: ProviderStreamDependen
   /** Reconcile the SDK's completed text blocks with the partial stream. The SDK
    * delivers an envelope per block, in order, usually before content_block_stop.
    * Block position, not text equality, distinguishes repeated phrases. */
-  function reconcileStreamedText(message: SDKAssistantMessage, c: QueryContext): void {
+  function reconcileStreamedText(
+    message: SDKAssistantMessage,
+    c: QueryContext,
+    customToolNameToPi: Map<string, string>,
+  ): void {
     if (message.parent_tool_use_id) return;
     if (c.streamMessageId && message.message.id && message.message.id !== c.streamMessageId) return;
     if (message.uuid && c.assistantSnapshotIds.has(message.uuid)) return;
@@ -442,6 +448,28 @@ export function createProviderStreamRuntime(dependencies: ProviderStreamDependen
         }
       }
       next = rawIndex + 1;
+      // The completed SDK envelope is authoritative for arguments as well as
+      // text. Partial JSON is suitable only for display; a missing or mangled
+      // delta must not determine the arguments Pi executes. Match by call ID,
+      // never by position alone, and preserve the original mapped tool name.
+      if (source.type === "tool_use") {
+        const target = c.turnBlocks.find(
+          (block): block is ToolUseBlock => block.type === "tool_use" && block.id === source.id,
+        );
+        if (
+          target &&
+          target.name === mapSdkToolNameToPi(source.name, customToolNameToPi) &&
+          source.input &&
+          typeof source.input === "object" &&
+          !Array.isArray(source.input)
+        ) {
+          target.input = structuredClone(source.input);
+          const open = c.openStreamBlocks.get(rawIndex);
+          if (open && c.turnBlocks[open.contentIndex] === target)
+            c.completedToolInputBlocks.add(rawIndex);
+        }
+        continue;
+      }
       if (source.type !== "text") continue;
       const position = c.streamBlockPositions.get(rawIndex);
       const target = position === undefined ? undefined : c.turnBlocks[position];
@@ -521,7 +549,7 @@ export function createProviderStreamRuntime(dependencies: ProviderStreamDependen
     noteServedModel(message.message?.model, requestedModel, c);
     if (!message.message?.content || !c.currentResponse) return;
     if (c.turnSawStreamEvent) {
-      reconcileStreamedText(message, c);
+      reconcileStreamedText(message, c, customToolNameToPi);
       return;
     }
     const blocks = structuredClone(message.message.content) as ContentBlock[];
