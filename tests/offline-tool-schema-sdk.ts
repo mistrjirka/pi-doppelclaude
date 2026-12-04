@@ -46,7 +46,7 @@ test("native SDK advertises exact Pi tool schemas and returns nested edit input"
     }
     requests.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
     const json = JSON.stringify(input);
-    const events = [
+    const events: Array<Record<string, unknown> & { type: string }> = [
       {
         type: "message_start",
         message: {
