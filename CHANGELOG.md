@@ -2,6 +2,10 @@
 
 # Changelog
 
+## 0.14.25 — 2026-12-05
+
+- Update the pinned Claude Agent SDK from 0.3.333 to 0.3.337. Verify offline unit tests and native fixtures for pending input, cache-preserving continuations and exact tool schemas.
+
 ## 0.14.24 — 2026-12-03
 
 - Recover complete nested tool arguments from the SDK's authoritative assistant envelope, matching tool identity and ignoring overlapping late partial deltas. Preserve normal validation.
