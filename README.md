@@ -74,6 +74,17 @@ journalctl --user -u claude-auth-check.service
 systemctl --user disable --now claude-auth-check.timer
 ```
 
+## Switching Claude accounts
+
+`/claude-account <config directory>` points the running pi at another Claude Code login, for example a `cswap run` profile under `~/.local/share/claude-swap/sessions/`. `/claude-account default` goes back to `~/.claude`. No restart is needed.
+
+- The command checks the new login first and keeps the old account if the check fails.
+- It runs only between turns.
+- The next turn starts a new Claude Code process and continues the same conversation. That turn has no prompt cache, because caches belong to one organization.
+- For some models the API drops thinking blocks that another account produced. The request still succeeds.
+- It refuses while `CLAUDE_CODE_OAUTH_TOKEN` or `provider.oauthTokenCommand` is set, because that token overrides every config directory.
+- Front ends can read the current directory from the `doppelclaude.account.v1` extension status.
+
 ## Configuration
 
 Configuration lives under the `doppelclaude` key in pi's global settings at `~/.pi/agent/settings.json`.

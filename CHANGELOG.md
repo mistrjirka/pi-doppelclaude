@@ -2,6 +2,10 @@
 
 # Changelog
 
+## 0.14.27 — 2026-12-10
+
+- Add `/claude-account <config directory>` (or `default`) to switch the Claude Code account without restarting pi. The command checks the new login first, closes the warm Claude Code process, and the next turn continues the same conversation under the new account. It publishes the current directory as the `doppelclaude.account.v1` extension status.
+
 ## 0.14.26 — 2026-12-10
 
 - Show Claude's mid-turn messages in pi. The server sends the words Claude writes between tool calls as signed thinking blocks, which Claude Code lists in `narration_block_indexes`. Pi showed them as thinking, so the messages looked missing. Pi now gets them as text as soon as each block completes. Rebuilds send them back as the original signed thinking block, so the prompt cache and the native record stay the same. The HTTP frontend is unchanged.

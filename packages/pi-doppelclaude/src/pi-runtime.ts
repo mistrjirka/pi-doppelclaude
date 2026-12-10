@@ -23,6 +23,9 @@ import { applyPayloadHook } from "./provider-payload.js";
 import type { ProviderSettings } from "./settings.js";
 import { planTurn, resolveMcpTools } from "./turn-plan.js";
 
+/** Status key carrying the account usage meter, read by front ends such as PiTTy. */
+export const USAGE_STATUS_KEY = "doppelclaude.usage.v1";
+
 export interface PiBridgeRuntimeDependencies {
   providerSettings: ProviderSettings;
   queryFactory?(request: { prompt: AsyncIterable<SDKUserMessage>; options?: Options }): Query;
@@ -49,7 +52,7 @@ export function createPiBridgeRuntime(dependencies: PiBridgeRuntimeDependencies)
     refusal: (customType, data) => host?.appendEntry(customType, data),
     observeUsage: (sessionId, snapshot) => {
       if (host?.sessionId && host.sessionId !== sessionId) return;
-      host?.ui.setStatus("doppelclaude.usage.v1", JSON.stringify({ ...snapshot, sessionId }));
+      host?.ui.setStatus(USAGE_STATUS_KEY, JSON.stringify({ ...snapshot, sessionId }));
     },
     observeServedModel: (id) => dependencies.modelCatalog?.noteServedModel(id),
     observeCommandUsage: (usage) => {

@@ -1,3 +1,4 @@
+import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import {
@@ -11,6 +12,12 @@ import { configureDebug, debug, moduleInstanceId } from "doppelclaude/debug";
 import { errorMessage } from "doppelclaude/errors";
 import { REFUSAL_CUSTOM_TYPE, type RefusalEntryData } from "doppelclaude/refusal-data";
 import { createDefaultAccountProbe } from "./account-probe.js";
+import {
+  ACCOUNT_STATUS_KEY,
+  activeConfigDir,
+  DEFAULT_ACCOUNT_ARGUMENT,
+  switchClaudeAccount,
+} from "./account-switch.js";
 import { loadActivationSettings } from "./activation-settings.js";
 import { acquireBridgeOwner } from "./bridge-owner.js";
 import { type CacheAwareCompactionFields, runCacheAwareCompaction } from "./cached-compaction.js";
@@ -18,7 +25,7 @@ import { createCompaction } from "./compaction.js";
 import { createBridgeModelCatalog } from "./model-catalog.js";
 import { PROVIDER_ID } from "./models.js";
 import { resolveOauthToken, runShellCommand } from "./oauth-token.js";
-import { createPiBridgeRuntime } from "./pi-runtime.js";
+import { createPiBridgeRuntime, USAGE_STATUS_KEY } from "./pi-runtime.js";
 import { createAnthropicAgentSdkProvider } from "./provider.js";
 import { renderRefusalEntry } from "./refusal.js";
 import { loadBridgeSettings } from "./settings.js";
@@ -171,7 +178,35 @@ export default function activate(pi: ExtensionAPI): void {
 
   if (!ownsLifecycle) return;
 
+  const accountProbe = createDefaultAccountProbe(providerSettings);
+  pi.registerCommand("claude-account", {
+    description: `Switch the Claude Code account: a config directory, or ${DEFAULT_ACCOUNT_ARGUMENT} for ~/.claude`,
+    handler: async (args, ctx) => {
+      // A turn in flight owns the warm query; closing it would cut the response off.
+      if (!ctx.isIdle()) {
+        ctx.ui.notify("Wait for the current turn to finish, then switch accounts.", "warning");
+        return;
+      }
+      const result = await switchClaudeAccount(args.trim(), {
+        env: process.env,
+        probe: accountProbe,
+        closeWarmQuery: runtime.closePersistent,
+        isDirectory: (path) => existsSync(path) && statSync(path).isDirectory(),
+      });
+      if (result.ok === false) {
+        ctx.ui.notify(result.error, "error");
+        return;
+      }
+      ctx.ui.setStatus(ACCOUNT_STATUS_KEY, result.configDir);
+      if (!result.changed) return;
+      // The meter still names the old account until the next query reports usage.
+      ctx.ui.setStatus(USAGE_STATUS_KEY, undefined);
+      ctx.ui.notify(`Claude account: ${result.configDir}`, "info");
+    },
+  });
+
   pi.on("session_start", async (event, ctx) => {
+    ctx.ui.setStatus(ACCOUNT_STATUS_KEY, activeConfigDir(process.env));
     runtime.setHost({
       ui: ctx.ui,
       sessionId: ctx.sessionManager.getSessionId(),

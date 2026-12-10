@@ -42,7 +42,11 @@ function fakePi() {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   const providers: Provider[] = [];
   const entryRenderers: string[] = [];
+  const commands: string[] = [];
   const pi = {
+    registerCommand(name: string) {
+      commands.push(name);
+    },
     registerProvider(provider: Provider) {
       providers.push(provider);
     },
@@ -53,7 +57,7 @@ function fakePi() {
       handlers.set(event, handler);
     },
   } as unknown as ExtensionAPI;
-  return { pi, handlers, providers, entryRenderers };
+  return { pi, handlers, providers, entryRenderers, commands };
 }
 
 // Shutdown releases the model pin before exit, so it reads the branch it would restore from.
@@ -144,6 +148,9 @@ describe("extension activation ownership", () => {
     );
     for (const event of MUTATING_EVENTS)
       assert.ok(!borrower.handlers.has(event), `borrower must not wire ${event}`);
+    // Account switching mutates the process-wide spawn environment, so only the owner offers it.
+    assert.deepEqual(root.commands, ["claude-account"]);
+    assert.deepEqual(borrower.commands, []);
   });
 
   it("owner shutdown releases the runtime so the next activation owns a fresh generation", async () => {
