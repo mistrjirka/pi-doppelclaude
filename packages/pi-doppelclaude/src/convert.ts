@@ -1,6 +1,14 @@
 // Pure pi→Anthropic message conversion helpers.
 // Extracted so they can be tested without pulling in the full extension runtime.
 
+import type {
+  Base64ImageSource,
+  ContentBlockParam,
+  ImageBlockParam,
+  MessageParam,
+  TextBlockParam,
+  ToolResultBlockParam,
+} from "@anthropic-ai/sdk/resources/messages/messages";
 import {
   collapseSystemMessages,
   getCurrentTools,
@@ -11,9 +19,9 @@ import {
   type TranscriptContext,
   withoutInitialSystemMessage,
 } from "@earendil-works/pi-ai";
-import type { ContentBlock, Message as SessionMessage } from "cc-session-io";
 import { mapPiToolNameToSdk, sanitizeToolId } from "doppelclaude/tool-names";
 import { PROVIDER_API, PROVIDER_ID } from "./models.js";
+import { narrationSignature } from "./narration.js";
 
 export interface PiTranscript {
   systemMessage: SystemMessage | undefined;
@@ -34,24 +42,30 @@ export function readPiTranscript(context: TranscriptContext): PiTranscript {
   };
 }
 
+// Pi stores any MIME type. The API rejects one it does not support, which is the error the
+// user should see, so the value passes through unchanged.
+function imageBlock(data: string, mimeType: string): ImageBlockParam {
+  return {
+    type: "image",
+    source: { type: "base64", media_type: mimeType as Base64ImageSource["media_type"], data },
+  };
+}
+
 // Tool results are flattened to text, which is how Claude Code stores most of
 // them. Images are the exception: they have no text form, so a result carrying
 // one keeps the block-array shape instead (also what CC writes for screenshots).
 function toolResultContent(
   content: string | Array<{ type: string; text?: string; data?: string; mimeType?: string }>,
-): string | ContentBlock[] {
+): ToolResultBlockParam["content"] {
   if (typeof content === "string" || !Array.isArray(content))
     return messageContentToText(content) || "";
   if (!content.some((block) => block.type === "image" && block.data && block.mimeType))
     return messageContentToText(content) || "";
-  const blocks: ContentBlock[] = [];
+  const blocks: Array<TextBlockParam | ImageBlockParam> = [];
   for (const block of content) {
     if (block.type === "text" && block.text) blocks.push({ type: "text", text: block.text });
     else if (block.type === "image" && block.data && block.mimeType) {
-      blocks.push({
-        type: "image",
-        source: { type: "base64", media_type: block.mimeType, data: block.data },
-      });
+      blocks.push(imageBlock(block.data, block.mimeType));
     } else if (block.type !== "text" && block.type !== "image") {
       // Same marker messageContentToText leaves for unrecognized blocks, so the
       // text and image paths describe an extension's output the same way.
@@ -83,13 +97,13 @@ export function messageContentToText(
 export function convertPiMessages(
   messages: PiMessage[],
   customToolNameToSdk?: Map<string, string>,
-): { anthropicMessages: SessionMessage[]; sanitizedIds: Map<string, string> } {
-  const anthropicMessages: SessionMessage[] = [];
+): { anthropicMessages: MessageParam[]; sanitizedIds: Map<string, string> } {
+  const anthropicMessages: MessageParam[] = [];
   const sanitizedIds = new Map<string, string>();
   // The user message collecting this assistant turn's tool results, if one has
   // been emitted yet, and the index of the assistant message it belongs to. Both
   // are cleared at every assistant message — see the toolResult branch.
-  let turnResults: { role: "user"; content: ContentBlock[] } | null = null;
+  let turnResults: { role: "user"; content: ContentBlockParam[] } | null = null;
   let turnAssistantIdx: number | null = null;
 
   for (const msg of messages) {
@@ -97,15 +111,11 @@ export function convertPiMessages(
       if (typeof msg.content === "string") {
         anthropicMessages.push({ role: "user", content: msg.content || "[empty]" });
       } else if (Array.isArray(msg.content)) {
-        const parts: ContentBlock[] = [];
+        const parts: ContentBlockParam[] = [];
         for (const block of msg.content) {
           if (block.type === "text" && block.text) parts.push({ type: "text", text: block.text });
-          else if (block.type === "image" && block.data && block.mimeType) {
-            parts.push({
-              type: "image",
-              source: { type: "base64", media_type: block.mimeType, data: block.data },
-            });
-          }
+          else if (block.type === "image" && block.data && block.mimeType)
+            parts.push(imageBlock(block.data, block.mimeType));
         }
         anthropicMessages.push({ role: "user", content: parts.length ? parts : "[image]" });
       } else {
@@ -115,17 +125,26 @@ export function convertPiMessages(
       turnResults = null;
       turnAssistantIdx = anthropicMessages.length;
       const content = Array.isArray(msg.content) ? msg.content : [];
-      const blocks: ContentBlock[] = [];
+      const blocks: ContentBlockParam[] = [];
+      const isAnthropicProvider =
+        msg.provider === PROVIDER_ID ||
+        msg.api === PROVIDER_API ||
+        msg.api === "anthropic-messages";
       for (const block of content) {
-        if (block.type === "text" && block.text) {
+        // Narration goes back as the signed thinking block the API produced.
+        const narration =
+          block.type === "text" && isAnthropicProvider ? narrationSignature(block) : undefined;
+        if (block.type === "text" && narration) {
+          blocks.push({ type: "thinking", thinking: block.text, signature: narration });
+        } else if (block.type === "text" && block.text) {
           blocks.push({ type: "text", text: block.text });
         } else if (block.type === "thinking") {
           const sig = block.thinkingSignature;
-          const isAnthropicProvider =
-            msg.provider === PROVIDER_ID ||
-            msg.api === PROVIDER_API ||
-            msg.api === "anthropic-messages";
-          if (isAnthropicProvider && sig) {
+          // Pi keeps a redacted block's opaque data in the signature field. Sent back as
+          // thinking, the API rejects the signature.
+          if (isAnthropicProvider && sig && block.redacted) {
+            blocks.push({ type: "redacted_thinking", data: sig });
+          } else if (isAnthropicProvider && sig) {
             blocks.push({ type: "thinking", thinking: block.thinking ?? "", signature: sig });
           }
         } else if (block.type === "toolCall") {
@@ -154,7 +173,7 @@ export function convertPiMessages(
       // result from taking the pending ids and stranding every real result
       // behind it. Claude Code normalizes a mid-turn steer to this same order
       // (reorderAttachmentsForAPI), so the reorder matches what CC would show.
-      const resultBlock: ContentBlock = {
+      const resultBlock: ToolResultBlockParam = {
         type: "tool_result",
         tool_use_id: sanitizeToolId(msg.toolCallId, sanitizedIds),
         content: toolResultContent(msg.content),

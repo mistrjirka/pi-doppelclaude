@@ -2,6 +2,12 @@
 
 # Changelog
 
+## 0.14.26 — 2026-12-10
+
+- Show Claude's mid-turn messages in pi. The server sends the words Claude writes between tool calls as signed thinking blocks, which Claude Code lists in `narration_block_indexes`. Pi showed them as thinking, so the messages looked missing. Pi now gets them as text as soon as each block completes. Rebuilds send them back as the original signed thinking block, so the prompt cache and the native record stay the same. The HTTP frontend is unchanged.
+- Keep redacted thinking blocks in pi and send them back as `redacted_thinking`. Pi's own Anthropic history with redacted thinking no longer goes back as an invalid signed thinking block.
+- End pi's stream with an error when the bridge throws, instead of leaving pi waiting forever.
+
 ## 0.14.25 — 2026-12-05
 
 - Update the pinned Claude Agent SDK from 0.3.333 to 0.3.337. Verify offline unit tests and native fixtures for pending input, cache-preserving continuations and exact tool schemas.

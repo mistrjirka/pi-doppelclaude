@@ -70,8 +70,10 @@ export function createPiBridgeRuntime(dependencies: PiBridgeRuntimeDependencies)
     models.set(model.id, model);
     const transcript = readPiTranscript(context);
     const turnTools = resolveMcpTools(transcript.tools, options?.toolChoice);
-    const nativeMessages = convertPiMessages(transcript.messages, turnTools.customToolNameToSdk)
-      .anthropicMessages as import("@anthropic-ai/sdk/resources/messages/messages").MessageParam[];
+    const nativeMessages = convertPiMessages(
+      transcript.messages,
+      turnTools.customToolNameToSdk,
+    ).anthropicMessages;
     const persistent = Boolean(options?.sessionId);
     const plan = planTurn({
       model,
@@ -116,17 +118,17 @@ export function createPiBridgeRuntime(dependencies: PiBridgeRuntimeDependencies)
     };
     const adapter = responses.adapt(model, options?.onResponse, () => hookAbort.abort());
     void (async () => {
-      let sent: RuntimeRequest;
+      // The core throws synchronously on broken invariants. Uncaught here, the throw is an
+      // unhandled rejection and pi's stream never ends, so pi waits forever.
       try {
-        sent = await applyPayloadHook(request, model, options?.onPayload);
+        const sent = await applyPayloadHook(request, model, options?.onPayload);
+        const native = explicitReplay ? core.replay(sent) : core.turn(sent);
+        for await (const event of native) adapter.native.push(event);
       } catch (error) {
         adapter.fail(error);
+      } finally {
         adapter.native.end();
-        return;
       }
-      const native = explicitReplay ? core.replay(sent) : core.turn(sent);
-      for await (const event of native) adapter.native.push(event);
-      adapter.native.end();
     })();
     return adapter.stream;
   }
@@ -152,7 +154,7 @@ export function createPiBridgeRuntime(dependencies: PiBridgeRuntimeDependencies)
       return core.prepareCompaction({
         conversationKey: request.sessionId,
         model: request.model.id,
-        messages: messages as RuntimeRequest["messages"],
+        messages,
         customInstructions: request.customInstructions,
         maxOutputTokens: request.model.maxTokens,
         signal: request.signal,

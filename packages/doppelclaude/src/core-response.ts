@@ -28,11 +28,21 @@ export interface CoreApiRetry {
   status: number;
 }
 
+/** The thinking block at `index` is narration: the words the model wrote to the user
+ *  between tool calls, which the server returns as a signed thinking block. The native
+ *  block stays thinking, because the API needs it back as one. Frontends that show it
+ *  only as thinking hide the model's mid-turn messages. */
+export interface CoreNarration {
+  type: "narration";
+  index: number;
+}
+
 export type CoreResponseEvent =
   | RawMessageStreamEvent
   | CoreTerminalError
   | CoreResponseResult
-  | CoreApiRetry;
+  | CoreApiRetry
+  | CoreNarration;
 
 export interface CommandUsageObservation {
   commandId: string;

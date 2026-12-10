@@ -18,7 +18,9 @@ import type {
   ToolUseBlock,
 } from "@anthropic-ai/sdk/resources/messages/messages";
 import { parse as parsePartialJsonText } from "partial-json";
-import { applySdkUsage, type CoreResponseHandle } from "./core-response.js";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
+import { applySdkUsage, type CoreResponseEvent, type CoreResponseHandle } from "./core-response.js";
 import { withReloginHint } from "./dead-query.js";
 import { recordSdkMessage } from "./debug.js";
 import { canonicalClaudeModelId } from "./model-id.js";
@@ -73,6 +75,18 @@ function parsePartialJson(
   } catch {
     return fallback;
   }
+}
+
+const NARRATION_BLOCK_INDEXES = Type.Array(Type.Integer({ minimum: 0 }));
+
+/** Positions in `message.content` of the thinking blocks that are narration. Claude Code
+ * derives the field from each block's signature and sends it beside `message`, never in
+ * it. The field is internal to the SDK and absent from its types, so anything malformed
+ * reads as no narration: the blocks then stay ordinary thinking, as before the field
+ * existed. Claude Code itself treats a narration block with empty text as thinking. */
+function narrationBlockIndexes(message: SDKAssistantMessage): ReadonlySet<number> {
+  const raw: unknown = Reflect.get(message, "narration_block_indexes");
+  return new Set(Value.Check(NARRATION_BLOCK_INDEXES, raw) ? raw : []);
 }
 
 export function createProviderStreamRuntime(dependencies: ProviderStreamDependencies) {
@@ -268,7 +282,7 @@ export function createProviderStreamRuntime(dependencies: ProviderStreamDependen
     }
   }
 
-  function pushNativeEvent(event: RawMessageStreamEvent, c: QueryContext): void {
+  function pushNativeEvent(event: CoreResponseEvent, c: QueryContext): void {
     if (!c.currentResponse) return;
     if (event.type === "message_start") {
       c.currentResponse.pendingStart = structuredClone(event);
@@ -416,6 +430,7 @@ export function createProviderStreamRuntime(dependencies: ProviderStreamDependen
    * Block position, not text equality, distinguishes repeated phrases. */
   function reconcileStreamedText(
     message: SDKAssistantMessage,
+    narration: ReadonlySet<number>,
     c: QueryContext,
     customToolNameToPi: Map<string, string>,
   ): void {
@@ -427,7 +442,7 @@ export function createProviderStreamRuntime(dependencies: ProviderStreamDependen
     // A multi-block envelope is a complete message snapshot. Single-block
     // envelopes follow the SDK's normal per-block ordering.
     let next = blocks.length > 1 ? 0 : c.nextSnapshotIndex;
-    for (const source of blocks) {
+    for (const [envelopeIndex, source] of blocks.entries()) {
       let rawIndex = next;
       // If an earlier envelope was absent, the open block (or exact tool id)
       // identifies which later block this envelope completes.
@@ -448,6 +463,17 @@ export function createProviderStreamRuntime(dependencies: ProviderStreamDependen
         }
       }
       next = rawIndex + 1;
+      if (source.type === "thinking") {
+        const position = c.streamBlockPositions.get(rawIndex);
+        if (
+          narration.has(envelopeIndex) &&
+          source.thinking.trim() &&
+          position !== undefined &&
+          c.turnBlocks[position]?.type === "thinking"
+        )
+          pushNativeEvent({ type: "narration", index: position }, c);
+        continue;
+      }
       // The completed SDK envelope is authoritative for arguments as well as
       // text. Partial JSON is suitable only for display; a missing or mangled
       // delta must not determine the arguments Pi executes. Match by call ID,
@@ -548,13 +574,14 @@ export function createProviderStreamRuntime(dependencies: ProviderStreamDependen
     }
     noteServedModel(message.message?.model, requestedModel, c);
     if (!message.message?.content || !c.currentResponse) return;
+    const narration = narrationBlockIndexes(message);
     if (c.turnSawStreamEvent) {
-      reconcileStreamedText(message, c, customToolNameToPi);
+      reconcileStreamedText(message, narration, c, customToolNameToPi);
       return;
     }
     const blocks = structuredClone(message.message.content) as ContentBlock[];
     c.turnSawAssistantContent = blocks.length > 0;
-    for (const block of blocks) {
+    for (const [envelopeIndex, block] of blocks.entries()) {
       if (block.type === "tool_use") {
         c.turnSawToolCall = true;
         c.shownToolCallIds.add(block.id);
@@ -593,6 +620,8 @@ export function createProviderStreamRuntime(dependencies: ProviderStreamDependen
             },
             c,
           );
+        if (narration.has(envelopeIndex) && block.thinking.trim())
+          pushNativeEvent({ type: "narration", index }, c);
       } else if (block.type === "tool_use")
         pushNativeEvent(
           {

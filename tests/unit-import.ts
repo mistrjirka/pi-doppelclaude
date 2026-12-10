@@ -5,6 +5,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Query, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type {
+  ContentBlockParam as ContentBlock,
+  MessageParam as SessionMessage,
+} from "@anthropic-ai/sdk/resources/messages/messages";
 import {
   type Api,
   type Context,
@@ -12,7 +16,6 @@ import {
   normalizeContext,
   type Message as PiMessage,
 } from "@earendil-works/pi-ai";
-import type { ContentBlock, Message as SessionMessage } from "cc-session-io";
 import { mapPiToolNameToSdk, mapSdkToolNameToPi } from "doppelclaude/tool-names";
 import { convertPiMessages } from "pi-doppelclaude/convert";
 import { projectCatalogModels } from "pi-doppelclaude/models";
@@ -21,7 +24,7 @@ import { Type } from "typebox";
 import { record } from "./lib/turns.js";
 
 // Narrow a converted message's content to its block array. The converter returns
-// cc-session-io's `string | ContentBlock[]` union; the block-indexing tests only
+// Anthropic's `string | ContentBlockParam[]` union; the block-indexing tests only
 // run on messages the converter builds as block arrays.
 function blocks(message: SessionMessage): ContentBlock[] {
   assert.ok(
@@ -380,6 +383,30 @@ describe("thinking block filtering", () => {
     const result = convert(msgs);
     assert.equal(blocks(result[0]).length, 2);
     assert.equal(block(result[0], 0, "thinking").signature, "sig123");
+  });
+
+  it("returns redacted thinking as redacted_thinking with its opaque data", () => {
+    // The shape pi's own Anthropic provider stores. As a signed thinking block the API
+    // rejects the signature.
+    const msgs = [
+      {
+        role: "assistant",
+        api: "anthropic-messages",
+        content: [
+          {
+            type: "thinking",
+            thinking: "[Reasoning redacted]",
+            thinkingSignature: "opaque",
+            redacted: true,
+          },
+          { type: "text", text: "done" },
+        ],
+      },
+    ];
+    assert.deepEqual(block(convert(msgs)[0], 0, "redacted_thinking"), {
+      type: "redacted_thinking",
+      data: "opaque",
+    });
   });
 
   it("Anthropic provider via api field", () => {

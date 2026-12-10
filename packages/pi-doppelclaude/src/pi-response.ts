@@ -1,3 +1,4 @@
+import type { ContentBlock } from "@anthropic-ai/sdk/resources/messages/messages";
 import {
   type Api,
   type AssistantMessage,
@@ -16,6 +17,7 @@ import type {
 } from "doppelclaude/core-response";
 import { PushQueue } from "doppelclaude/query-state";
 import { parse as parsePartialJsonText } from "partial-json";
+import { narrationSignature, narrationText } from "./narration.js";
 import { applySdkUsage, reconcileSdkModelUsage } from "./pi-usage.js";
 
 function stopReason(record: CoreResponseRecord): { reason: StopReason; error?: string } {
@@ -38,6 +40,17 @@ function stopReason(record: CoreResponseRecord): { reason: StopReason; error?: s
     default:
       return { reason: "error", error: `Unhandled stop reason: ${record.message.stop_reason}` };
   }
+}
+
+/** Native blocks pi holds a block for. The final reconciliation pairs them with pi's
+ *  content by position, so this one list decides both sides. */
+function isShownBlock(block: ContentBlock): boolean {
+  return (
+    block.type === "text" ||
+    block.type === "thinking" ||
+    block.type === "redacted_thinking" ||
+    block.type === "tool_use"
+  );
 }
 
 function createMessage(model: Model<Api>, responseId: string | undefined): AssistantMessage {
@@ -115,8 +128,27 @@ export function createPiResponseRuntime() {
     const stream = createAssistantMessageEventStream();
     let output: AssistantMessage | undefined;
     let failure: AssistantMessage | undefined;
+    // Native block index -> pi content index. `positions` outlives the block, because
+    // narration can be marked after its block has stopped.
+    const positions = new Map<number, number>();
     const openBlocks = new Map<number, number>();
     const partialToolJson = new Map<number, string>();
+    // Open thinking blocks marked as narration. They turn into text when they stop, so a
+    // signature delta that arrives after the mark still lands on the thinking block.
+    const pendingNarration = new Set<number>();
+
+    // The block already streamed as thinking, and nothing can retract those events. The
+    // text events that follow carry the same words, and every pi snapshot from here on
+    // holds the block as text.
+    function showNarration(message: AssistantMessage, index: number): void {
+      const block = message.content[index];
+      if (block?.type !== "thinking") return;
+      const text = narrationText(block);
+      message.content[index] = text;
+      stream.push({ type: "text_start", contentIndex: index, partial: message });
+      stream.push({ type: "text_delta", contentIndex: index, delta: text.text, partial: message });
+      stream.push({ type: "text_end", contentIndex: index, content: text.text, partial: message });
+    }
 
     function fail(error: unknown, responseId?: string): void {
       if (!output) {
@@ -167,20 +199,30 @@ export function createPiResponseRuntime() {
         } else if (event.type === "content_block_start" && output) {
           const index = output.content.length;
           const block = event.content_block;
-          if (block.type === "text") {
+          if (isShownBlock(block)) {
+            positions.set(event.index, index);
             openBlocks.set(event.index, index);
+          }
+          if (block.type === "text") {
             output.content.push({ type: "text", text: block.text });
             stream.push({ type: "text_start", contentIndex: index, partial: output });
           } else if (block.type === "thinking") {
-            openBlocks.set(event.index, index);
             output.content.push({
               type: "thinking",
               thinking: block.thinking,
               thinkingSignature: block.signature,
             });
             stream.push({ type: "thinking_start", contentIndex: index, partial: output });
+          } else if (block.type === "redacted_thinking") {
+            // Same shape as pi's own Anthropic provider, so a rebuild returns the data.
+            output.content.push({
+              type: "thinking",
+              thinking: "[Reasoning redacted]",
+              thinkingSignature: block.data,
+              redacted: true,
+            });
+            stream.push({ type: "thinking_start", contentIndex: index, partial: output });
           } else if (block.type === "tool_use") {
-            openBlocks.set(event.index, index);
             partialToolJson.set(event.index, "");
             output.content.push({
               type: "toolCall",
@@ -233,7 +275,8 @@ export function createPiResponseRuntime() {
           openBlocks.delete(event.index);
           partialToolJson.delete(event.index);
           const block = output.content[index];
-          if (block.type === "text")
+          if (pendingNarration.delete(index)) showNarration(output, index);
+          else if (block.type === "text")
             stream.push({
               type: "text_end",
               contentIndex: index,
@@ -254,6 +297,11 @@ export function createPiResponseRuntime() {
               toolCall: block as ToolCall,
               partial: output,
             });
+        } else if (event.type === "narration" && output) {
+          const index = positions.get(event.index);
+          if (index === undefined) continue;
+          if (openBlocks.has(event.index)) pendingNarration.add(index);
+          else showNarration(output, index);
         } else if (event.type === "message_delta" && output) {
           applySdkUsage(output, event.usage, model);
         } else if (event.type === "response" || event.type === "terminal_error") {
@@ -271,15 +319,22 @@ export function createPiResponseRuntime() {
           messages.set(event.response.id, output);
           if (event.response.message.model !== model.id)
             output.responseModel = event.response.message.model;
-          const supported = event.response.message.content.filter(
-            (block) =>
-              block.type === "text" || block.type === "thinking" || block.type === "tool_use",
-          );
+          const supported = event.response.message.content.filter(isShownBlock);
           for (let index = 0; index < supported.length; index++) {
             const source = supported[index];
             const target = output.content[index];
             if (source?.type === "text" && target?.type === "text") target.text = source.text;
-            else if (source?.type === "thinking" && target?.type === "thinking") {
+            else if (
+              source?.type === "thinking" &&
+              target?.type === "text" &&
+              narrationSignature(target) !== undefined
+            ) {
+              output.content[index] = narrationText({
+                type: "thinking",
+                thinking: source.thinking,
+                thinkingSignature: source.signature,
+              });
+            } else if (source?.type === "thinking" && target?.type === "thinking") {
               target.thinking = source.thinking;
               target.thinkingSignature = source.signature;
             } else if (source?.type === "tool_use" && target?.type === "toolCall") {

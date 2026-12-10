@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Query, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { ContentBlock } from "@anthropic-ai/sdk/resources/messages/messages";
 import {
   type Api,
   type AssistantMessage,
@@ -48,6 +49,34 @@ function sdkQuery(messages: SDKMessage[]): Query {
 }
 
 describe("Pi response projection", () => {
+  it("keeps redacted thinking so a rebuild can return its data", async () => {
+    const runtime = createPiResponseRuntime();
+    const adapter = runtime.adapt(model);
+    const core = createCoreResponse("command", model.id, new PushQueue());
+    const redacted: ContentBlock = { type: "redacted_thinking", data: "opaque" };
+    const answer: ContentBlock = { type: "text", text: "done", citations: null };
+    core.record.message.content = [redacted, answer];
+    core.record.message.stop_reason = "end_turn";
+    adapter.native.push({ type: "message_start", message: structuredClone(core.record.message) });
+    adapter.native.push({ type: "content_block_start", index: 0, content_block: redacted });
+    adapter.native.push({ type: "content_block_stop", index: 0 });
+    adapter.native.push({ type: "content_block_start", index: 1, content_block: answer });
+    adapter.native.push({ type: "content_block_stop", index: 1 });
+    adapter.native.push({ type: "response", response: core.record });
+    adapter.native.end();
+    const done = (await collect(adapter.stream)).find((event) => event.type === "done");
+    assert.ok(done);
+    assert.deepEqual((done.message as AssistantMessage).content, [
+      {
+        type: "thinking",
+        thinking: "[Reasoning redacted]",
+        thinkingSignature: "opaque",
+        redacted: true,
+      },
+      { type: "text", text: "done" },
+    ]);
+  });
+
   it("starts terminal-only errors before emitting the Pi error", async () => {
     const runtime = createPiResponseRuntime();
     const adapter = runtime.adapt(model);
@@ -262,12 +291,20 @@ describe("Pi response projection", () => {
   });
 
   it("filters unsupported blocks without corrupting later content indexes", async () => {
+    // Pi has no block for Anthropic's own server tools.
+    const serverTool = {
+      type: "server_tool_use" as const,
+      id: "srv-1",
+      name: "web_search" as const,
+      input: {},
+      caller: { type: "direct" as const },
+    };
     const runtime = createPiResponseRuntime();
     const adapter = runtime.adapt(model);
     const core = createCoreResponse("command", model.id, new PushQueue());
     core.record.message.stop_reason = "tool_use";
     core.record.message.content = [
-      { type: "redacted_thinking", data: "hidden" },
+      { ...serverTool },
       { type: "text", text: "hello", citations: null },
       {
         type: "tool_use",
@@ -281,7 +318,7 @@ describe("Pi response projection", () => {
     adapter.native.push({
       type: "content_block_start",
       index: 0,
-      content_block: { type: "redacted_thinking", data: "hidden" },
+      content_block: { ...serverTool },
     });
     adapter.native.push({ type: "content_block_stop", index: 0 });
     adapter.native.push({

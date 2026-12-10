@@ -844,7 +844,11 @@ async function writeStream(
       stopped = true;
       continue;
     }
-    if (event.type === "api_retry") continue;
+    // Not a Messages API event. The thinking block it marks is already on the wire.
+    // TODO: Show narration to HTTP clients too. Needs a per-client decision, since a
+    // text block cannot carry the signature the API requires back. Revisit when an
+    // HTTP client reports hidden mid-turn messages.
+    if (event.type === "api_retry" || event.type === "narration") continue;
     await sse(response, event.type, event);
     emitted = true;
   }
