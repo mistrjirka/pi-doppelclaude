@@ -2,6 +2,10 @@
 
 # Changelog
 
+## 0.14.28 — 2026-12-11
+
+- Update the pinned Claude Agent SDK from 0.3.337 to 0.3.341. All offline unit and native SDK fixture tests passed.
+
 ## 0.14.27 — 2026-12-10
 
 - Add `/claude-account <config directory>` (or `default`) to switch the Claude Code account without restarting pi. The command checks the new login first, closes the warm Claude Code process, and the next turn continues the same conversation under the new account. It publishes the current directory as the `doppelclaude.account.v1` extension status.
