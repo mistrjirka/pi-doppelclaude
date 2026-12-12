@@ -2,6 +2,10 @@
 
 # Changelog
 
+## 0.14.29 — 2026-12-12
+
+- Update the pinned Claude Agent SDK from 0.3.341 to 0.3.346. All 551 offline unit tests and 4 native SDK fixture tests passed.
+
 ## 0.14.28 — 2026-12-11
 
 - Update the pinned Claude Agent SDK from 0.3.337 to 0.3.341. All offline unit and native SDK fixture tests passed.
