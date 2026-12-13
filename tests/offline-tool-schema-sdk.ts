@@ -10,7 +10,12 @@ import { normalizeContext } from "@earendil-works/pi-ai";
 import { createCodingTools } from "@earendil-works/pi-coding-agent";
 import { synthesizeModel } from "pi-doppelclaude/models";
 import { createPiBridgeRuntime } from "pi-doppelclaude/pi-runtime";
-import { piSystemMessage } from "./lib/pi-prompt.js";
+import {
+  PI_1_5_DOCS_HEADING,
+  PI_1_5_IDENTITY,
+  PI_DOCS_HEADING,
+  piSystemMessage,
+} from "./lib/pi-prompt.js";
 
 const MODEL = "claude-sonnet-4-6";
 const PREFIX = "mcp__custom-tools__";
@@ -22,9 +27,7 @@ const input = {
   ],
 };
 
-test("native SDK advertises exact Pi tool schemas and returns nested edit input", {
-  timeout: 60_000,
-}, async () => {
+async function checkToolSchemas(layout: "legacy" | "native-only") {
   const directory = await mkdtemp(join(tmpdir(), "doppel-schema-sdk-"));
   const tools = createCodingTools(directory);
   const requests: Record<string, unknown>[] = [];
@@ -124,6 +127,14 @@ test("native SDK advertises exact Pi tool schemas and returns nested edit input"
     await runtime.designateHost("offline-schema");
     const model = synthesizeModel(MODEL, { displayName: "Offline model" });
     const system = piSystemMessage(tools.map((t) => `- ${t.name}: ${t.description}`).join("\n"));
+    if (layout === "native-only" && system.sections) {
+      delete system.sections.tools;
+      system.sections.preamble = PI_1_5_IDENTITY;
+      system.sections.docs = (system.sections.docs ?? "").replace(
+        PI_DOCS_HEADING,
+        PI_1_5_DOCS_HEADING,
+      );
+    }
     const context = normalizeContext({
       messages: [system, { role: "user", content: "Edit the fixture.", timestamp: 1 }],
       tools,
@@ -158,7 +169,14 @@ test("native SDK advertises exact Pi tool schemas and returns nested edit input"
       assert.equal(actual.description, tool.description, `${tool.name} description`);
     }
     const systemText = JSON.stringify(request.system);
-    for (const tool of tools) assert.ok(systemText.includes(PREFIX + tool.name));
+    if (layout === "legacy") {
+      for (const tool of tools) assert.ok(systemText.includes(PREFIX + tool.name));
+    } else {
+      assert.ok(
+        !systemText.includes("<tools>"),
+        "must not reconstruct the duplicate prompt directory",
+      );
+    }
     assert.ok(!systemText.includes("The tool descriptions below use short names."));
     assert.ok(offered);
     assert.equal(result.stopReason, "toolUse", JSON.stringify(result));
@@ -178,4 +196,11 @@ test("native SDK advertises exact Pi tool schemas and returns nested edit input"
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(directory, { recursive: true, force: true });
   }
-});
+}
+for (const layout of ["legacy", "native-only"] as const) {
+  test(
+    `native SDK advertises exact Pi tool schemas and returns nested edit input (${layout})`,
+    { timeout: 60_000 },
+    () => checkToolSchemas(layout),
+  );
+}

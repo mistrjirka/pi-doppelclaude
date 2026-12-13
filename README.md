@@ -137,7 +137,7 @@ You are an expert coding assistant operating inside pi, a coding agent harness. 
 
 ### `toolNameNote`
 
-Inserted just before Pi's tools section. The bridge rewrites tool list labels to their registered MCP names automatically. Obsolete built-in short-name notes are omitted; custom notes are preserved.
+Inserted just before Pi's tools section. The bridge rewrites tool list labels to their registered MCP names automatically. Obsolete built-in short-name notes are omitted; custom notes are preserved when a tool list is present. If Pi omits its duplicate tool directory, the note is omitted too. Tool declarations are still registered through MCP.
 
 ### `documentation.heading` and `documentation.instructions`
 

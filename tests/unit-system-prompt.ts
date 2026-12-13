@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import type { SystemMessage } from "@earendil-works/pi-ai";
 import { buildClaudeSystemPrompt, rewritePiSystemPrompt } from "pi-doppelclaude/system-prompt";
@@ -48,6 +47,51 @@ describe("rewritePiSystemPrompt", () => {
     for (const wording of [PI_IDENTITY, PI_1_5_IDENTITY, PI_DOCS_HEADING, PI_1_5_DOCS_HEADING]) {
       assert.ok(!rewritten.includes(wording), `Leaked Pi wording: ${wording}`);
     }
+  });
+
+  it("accepts the newer default Pi prompt without a duplicate tool directory", () => {
+    const { tools: _tools, ...rest } = SYSTEM_MESSAGE.sections ?? {};
+    const current: SystemMessage = {
+      ...SYSTEM_MESSAGE,
+      sections: {
+        ...rest,
+        preamble: PI_1_5_IDENTITY,
+        docs: (rest.docs ?? "").replace(PI_DOCS_HEADING, PI_1_5_DOCS_HEADING),
+        addendum: "<addendum>\nPreserve project instructions.\n</addendum>",
+      },
+    };
+    for (const sections of [current.sections, { ...current.sections, tools: null }]) {
+      const message = { ...current, sections };
+      const rewritten = rewritePiSystemPrompt(
+        message,
+        REPLACEMENTS,
+        new Map([["read", "mcp__custom-tools__read"]]),
+      );
+      assert.ok(rewritten.startsWith("Custom identity."));
+      assert.match(rewritten, /<rules>/);
+      assert.match(rewritten, /<docs>\nCustom docs:/);
+      assert.match(rewritten, /Preserve project instructions/);
+      assert.doesNotMatch(rewritten, /<tools>|Custom tool note/);
+      assert.equal(buildClaudeSystemPrompt(message, "pi", REPLACEMENTS), ` ${rewritten}`);
+      assert.deepEqual(buildClaudeSystemPrompt(message, "append", REPLACEMENTS), {
+        type: "preset",
+        preset: "claude_code",
+        append: ` ${rewritten}`,
+      });
+    }
+  });
+
+  it("still rewrites explicitly supplied tool directories in the newer layout", () => {
+    const current: SystemMessage = {
+      ...SYSTEM_MESSAGE,
+      sections: { ...SYSTEM_MESSAGE.sections, preamble: PI_1_5_IDENTITY },
+    };
+    const rewritten = rewritePiSystemPrompt(
+      current,
+      REPLACEMENTS,
+      new Map([["read", "mcp__custom-tools__read"]]),
+    );
+    assert.match(rewritten, /- mcp__custom-tools__read: read a file/);
   });
 
   it("rejects an unknown Pi documentation heading instead of silently leaking it", () => {
@@ -212,6 +256,21 @@ describe("rewritePiSystemPrompt", () => {
     );
   });
 
+  it("rejects a changed default preamble even without the tool directory", () => {
+    const { tools: _tools, ...rest } = SYSTEM_MESSAGE.sections ?? {};
+    assert.throws(
+      () =>
+        rewritePiSystemPrompt(
+          {
+            ...SYSTEM_MESSAGE,
+            sections: { ...rest, preamble: "A new default prompt." },
+          },
+          REPLACEMENTS,
+        ),
+      /preamble the rewrite does not recognise/,
+    );
+  });
+
   it("leaves a docs section an extension supplied in place of pi's untouched", () => {
     const docs = "<docs>\nProject docs live in ./handbook.\n</docs>";
     const custom: SystemMessage = {
@@ -317,43 +376,35 @@ describe("rewritePiSystemPrompt", () => {
 });
 
 describe("pi prompt structure", () => {
-  // The rewrite can only fail loudly once a turn is already in flight. Reading the installed pi
-  // moves that detection to `mise run check`, so a pi bump that restructures the prompt fails
-  // here rather than in front of Anthropic.
-  const piPromptSource = readFileSync(
-    new URL(
+  // Exercise the actual installed Pi builder instead of requiring a specific
+  // source-code layout. A tool directory is optional in newer prompts.
+  it("rewrites the installed Pi's generated default prompt", async () => {
+    const promptModule = new URL(
       "../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js",
       import.meta.url,
-    ),
-    "utf8",
-  );
-
-  for (const wording of [PI_IDENTITY, PI_DOCS_HEADING]) {
-    it(`installed pi still emits: ${wording.slice(0, 48)}…`, () => {
-      assert.ok(
-        piPromptSource.includes(wording),
-        `pi no longer builds this wording, so the rewrite in system-prompt.ts is stale: ${wording}`,
-      );
+    );
+    const { buildSystemPromptState } = await import(promptModule.href);
+    const state = buildSystemPromptState({
+      cwd: "/tmp/doppelclaude-prompt-test",
+      selectedTools: ["read"],
+      toolSnippets: { read: "Read a file." },
+      appendSystemPrompt: "Keep project instructions.",
     });
-  }
-
-  for (const section of ["preamble", "tools", "docs"]) {
-    it(`installed pi still builds a "${section}" section`, () => {
-      assert.match(piPromptSource, new RegExp(`promptSections\\.${section}\\s*=`));
-    });
-  }
-
-  it("installed pi still leaves the preamble untagged and wraps every other section", () => {
-    assert.match(piPromptSource, /`<\$\{name\}>\\n\$\{content\}\\n<\/\$\{name\}>`/);
-    assert.match(piPromptSource, /name !== "preamble"/);
+    const rewritten = rewritePiSystemPrompt(
+      { role: "system", ...state, timestamp: 0 },
+      REPLACEMENTS,
+      new Map([["read", "mcp__custom-tools__read"]]),
+    );
+    assert.ok(rewritten.startsWith("Custom identity."));
+    assert.match(rewritten, /<docs>\nCustom docs:/);
+    assert.match(rewritten, /- Main documentation:/);
+    assert.match(rewritten, /- Additional docs:/);
+    assert.match(rewritten, /- Examples:/);
+    assert.match(rewritten, /Keep project instructions/);
+    if (state.sections?.tools) {
+      assert.match(rewritten, /- mcp__custom-tools__read:/);
+    } else {
+      assert.doesNotMatch(rewritten, /<tools>|Custom tool note/);
+    }
   });
-
-  for (const prefix of ["- Main documentation:", "- Additional docs:", "- Examples:"]) {
-    it(`installed pi still labels its docs paths "${prefix}"`, () => {
-      assert.ok(
-        piPromptSource.includes(prefix),
-        `pi relabelled its documentation paths, so rewriteDocsSection would drop them: ${prefix}`,
-      );
-    });
-  }
 });

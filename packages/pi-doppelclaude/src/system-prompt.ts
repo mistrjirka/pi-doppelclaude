@@ -24,10 +24,9 @@ const PI_DOCS_HEADINGS = [
 // while the prose around them is replaced.
 const PI_DOCS_PATH_PREFIXES = ["- Main documentation:", "- Additional docs:", "- Examples:"];
 
-/** Pi builds `tools` and `docs` in the same branch that emits its own preamble, so once the
- *  prompt is recognised as pi's, a missing section means this pi version restructured the prompt — never
- *  that the section was optional. Dropping the tool-name note would be silent, and leaving
- *  docs unpatched would leak, so drift fails here instead. */
+/** Required default sections still fail on upstream layout drift. Pi's newer
+ *  default prompt intentionally omits the duplicate tool directory: the SDK
+ *  receives the actual MCP tools independently of systemPrompt. */
 function requireSection(sections: Record<string, string | null>, name: string): string {
   const section = sections[name];
   if (!section) {
@@ -103,14 +102,22 @@ function replacePiSections(
   replacements: SystemPromptReplacements,
   toolNames: ReadonlyMap<string, string>,
 ): Record<string, string | null> {
+  // The newer Pi preamble is also used by versions that still emit a tool list.
+  // Rewrite an explicit list when present; don't recreate one when it was
+  // intentionally removed (including a null section in replayed prompt state).
+  const omitToolDirectory = sections.preamble === PI_IDENTITY_PROMPTS[1] && sections.tools == null;
   return {
     ...sections,
     preamble: replacements.identity,
-    tools: rewriteToolsSection(
-      requireSection(sections, "tools"),
-      replacements.toolNameNote,
-      toolNames,
-    ),
+    ...(omitToolDirectory
+      ? {}
+      : {
+          tools: rewriteToolsSection(
+            requireSection(sections, "tools"),
+            replacements.toolNameNote,
+            toolNames,
+          ),
+        }),
     docs: rewriteDocsSection(requireSection(sections, "docs"), replacements.documentation),
   };
 }
@@ -133,16 +140,17 @@ export function rewritePiSystemPrompt(
   replacements: SystemPromptReplacements,
   toolNames: ReadonlyMap<string, string> = new Map(),
 ): string {
-  // Pi builds `tools`, `rules`, and `docs` only alongside its own preamble, so a prompt without
-  // them — a preamble set in settings, a forced prompt, or a call that never went through pi's
-  // agent loop, like streamSimple — has no section of pi's to replace. Recognising pi's prompt
-  // by those sections as well as by its preamble text keeps a reworded preamble from slipping
-  // past both the rewrite and the wording check below.
+  // The recognized default preambles cover both layouts, including the newer
+  // prompt with native tool declarations but no textual tools section.
+  // A custom/forced prompt can have no default sections; keep it unchanged.
   const sections = message.sections;
   const piBuilt =
     !!sections &&
     (PI_IDENTITY_PROMPTS.some((prompt) => prompt === sections.preamble) ||
-      ("tools" in sections && "rules" in sections && "docs" in sections));
+      ("rules" in sections &&
+        "docs" in sections &&
+        ("tools" in sections ||
+          PI_DOCS_HEADINGS.some((heading) => sections.docs?.includes(heading)))));
   if (piBuilt && !PI_IDENTITY_PROMPTS.some((prompt) => prompt === sections.preamble)) {
     throw new Error(
       `doppelclaude: pi built its default system prompt with a preamble the rewrite does not recognise, so this pi version reworded it; update PI_IDENTITY_PROMPTS in system-prompt.ts to match`,
