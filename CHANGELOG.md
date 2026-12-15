@@ -2,6 +2,10 @@
 
 # Changelog
 
+## 0.14.30 — 2026-12-15
+
+- Update the pinned Claude Agent SDK from 0.3.346 to 0.3.347. Verify the managed Pi 1.10.0 prompt, tool continuation, cancellation, session recovery and native SDK fixtures.
+
 ## 0.14.29 — 2026-12-12
 
 - Update the pinned Claude Agent SDK from 0.3.341 to 0.3.346. All 551 offline unit tests and 4 native SDK fixture tests passed.
