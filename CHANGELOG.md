@@ -2,6 +2,10 @@
 
 # Changelog
 
+## 0.14.31 — 2026-12-16
+
+- Update the pinned Claude Agent SDK from 0.3.347 to 0.3.348, including the upstream interrupted-stream ordering fix. Verify against managed Pi 1.10.0 using offline prompt, continuation, steering and native SDK tests.
+
 ## 0.14.30 — 2026-12-15
 
 - Update the pinned Claude Agent SDK from 0.3.346 to 0.3.347. Verify the managed Pi 1.10.0 prompt, tool continuation, cancellation, session recovery and native SDK fixtures.
