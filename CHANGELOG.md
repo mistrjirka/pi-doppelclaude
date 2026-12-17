@@ -2,6 +2,10 @@
 
 # Changelog
 
+## 0.14.32 — 2026-12-17
+
+- Update the pinned Claude Agent SDK from 0.3.348 to 0.3.351. Verify MCP reconciliation, cancellation, cached-compaction forks, session continuation and native SDK fixtures against managed Pi 1.10.0.
+
 ## 0.14.31 — 2026-12-16
 
 - Update the pinned Claude Agent SDK from 0.3.347 to 0.3.348, including the upstream interrupted-stream ordering fix. Verify against managed Pi 1.10.0 using offline prompt, continuation, steering and native SDK tests.
